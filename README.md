@@ -26,3 +26,5 @@ Un fichier `.env` (voir `.env.exemple`) est lu au démarrage depuis le dossier c
 
 ## Déploiement
 Sur le Pi : `apt install sqlite3`, installer `deploy/family-planning.service`, créer `/etc/family-planning/env`, puis `GITHUB_REPO=org/repo sudo -E deploy/update.sh [tag]`. `deploy/backup.sh` conserve strictement les 2 dernières sauvegardes.
+
+Guide complet (OS, installation, mise à jour, sauvegarde/restauration, pare-feu, exposition Internet) : [docs/DEPLOIEMENT.md](docs/DEPLOIEMENT.md).
