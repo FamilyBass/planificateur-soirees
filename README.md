@@ -11,6 +11,8 @@ FAMILY_PLANNING_ADMIN_EMAIL=admin@example.com FAMILY_PLANNING_ADMIN_PASSWORD=cha
 ```
 
 ## Variables d'environnement
+Un fichier `.env` (voir `.env.exemple`) est lu au démarrage depuis le dossier courant (ou `FAMILY_PLANNING_ENV_FILE`) ; l'environnement réel reste prioritaire.
+
 `FAMILY_PLANNING_ADDR` (`:8080`), `FAMILY_PLANNING_DB`, `FAMILY_PLANNING_SESSION_SECRET`, `FAMILY_PLANNING_SECURE_COOKIES` (`true` derrière HTTPS), `FAMILY_PLANNING_ADMIN_EMAIL`, `FAMILY_PLANNING_ADMIN_PASSWORD`, `FAMILY_PLANNING_ADMIN_PSEUDO`.
 
 ## Build Raspberry Pi

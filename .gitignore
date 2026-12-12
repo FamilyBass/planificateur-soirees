@@ -8,3 +8,5 @@ frontend/dist/*
 /family-planning*
 !/cmd/family-planning/
 !/deploy/family-planning.service
+/family-planning.exe
+.env

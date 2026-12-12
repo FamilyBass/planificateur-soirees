@@ -20,6 +20,13 @@ import (
 )
 
 func main() {
+	envFile := os.Getenv("FAMILY_PLANNING_ENV_FILE")
+	if envFile == "" {
+		envFile = ".env"
+	}
+	if err := config.LoadDotEnv(envFile); err != nil {
+		log.Fatalf("lecture de %s : %v", envFile, err)
+	}
 	cfg := config.Load()
 	flag.StringVar(&cfg.Addr, "addr", cfg.Addr, "adresse d'écoute")
 	flag.StringVar(&cfg.DBPath, "db", cfg.DBPath, "chemin de la base SQLite")
