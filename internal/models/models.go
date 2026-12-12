@@ -471,16 +471,45 @@ func (s *Store) CreateShift(sh *Shift) error {
 	return nil
 }
 
+// UpdateShift modifie horaires et capacité d'un créneau. Refuse une capacité
+// inférieure au nombre d'inscrits ou un nouvel horaire qui ferait chevaucher
+// un inscrit avec l'un de ses autres créneaux.
 func (s *Store) UpdateShift(sh *Shift) error {
-	res, err := s.DB.Exec(`UPDATE shifts SET start_time=?,end_time=?,max_volunteers=? WHERE id=?`,
-		sh.StartTime, sh.EndTime, sh.MaxVolunteers, sh.ID)
+	tx, err := s.DB.Begin()
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	defer tx.Rollback()
+
+	var exists int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM shifts WHERE id=?`, sh.ID).Scan(&exists); err != nil {
+		return err
+	}
+	if exists == 0 {
 		return ErrNotFound
 	}
-	return nil
+	var count int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM assignments WHERE shift_id=?`, sh.ID).Scan(&count); err != nil {
+		return err
+	}
+	if sh.MaxVolunteers < count {
+		return ErrShiftFull
+	}
+	var overlap int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM assignments a
+		JOIN assignments b ON b.user_id=a.user_id AND b.shift_id<>a.shift_id
+		JOIN shifts s ON s.id=b.shift_id
+		WHERE a.shift_id=? AND s.start_time < ? AND s.end_time > ?`, sh.ID, sh.EndTime, sh.StartTime).Scan(&overlap); err != nil {
+		return err
+	}
+	if overlap > 0 {
+		return ErrOverlap
+	}
+	if _, err := tx.Exec(`UPDATE shifts SET start_time=?,end_time=?,max_volunteers=? WHERE id=?`,
+		sh.StartTime, sh.EndTime, sh.MaxVolunteers, sh.ID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // EventIDOfShift renvoie la soirée à laquelle appartient un créneau.

@@ -110,6 +110,7 @@ function EventEditor({ id, onBack }: { id: number; onBack: () => void }) {
   const [editing, setEditing] = useState(false)
   const [error, setError] = useState('')
   const [postName, setPostName] = useState('')
+  const [editingShift, setEditingShift] = useState<number | null>(null)
 
   const load = useCallback(() => api.event(id).then(setEv).catch((e) => setError(errMsg(e))), [id])
   useEffect(() => {
@@ -154,7 +155,16 @@ function EventEditor({ id, onBack }: { id: number; onBack: () => void }) {
             <h3>{p.name}</h3>
             <button className="btn danger small" onClick={() => confirm(`Supprimer le poste « ${p.name} » ?`) && run(() => api.deletePost(p.id))}>Supprimer le poste</button>
           </div>
-          {p.shifts.map((s) => (
+          {p.shifts.map((s) => editingShift === s.id ? (
+            <div key={s.id} className="shift">
+              <ShiftForm
+                initial={s}
+                submitLabel="Enregistrer"
+                onCancel={() => setEditingShift(null)}
+                onAdd={(v) => run(async () => { await api.updateShift(s.id, v); setEditingShift(null) })}
+              />
+            </div>
+          ) : (
             <div key={s.id} className="shift">
               <div className="shift-info">
                 <strong>{fmtRange(s.start_time, s.end_time)}</strong> <span className="count">{s.volunteers.length}/{s.max_volunteers}</span>
@@ -170,6 +180,7 @@ function EventEditor({ id, onBack }: { id: number; onBack: () => void }) {
                   {assignable.filter((u) => !s.volunteers.some((v) => v.user_id === u.id)).map((u) => <option key={u.id} value={u.id}>{u.pseudo}</option>)}
                 </select>
               </div>
+              <button className="btn small" onClick={() => setEditingShift(s.id)}>Modifier</button>
               <button className="btn danger small" onClick={() => confirm('Supprimer ce créneau ?') && run(() => api.deleteShift(s.id))}>Supprimer</button>
             </div>
           ))}
@@ -180,16 +191,23 @@ function EventEditor({ id, onBack }: { id: number; onBack: () => void }) {
   )
 }
 
-function ShiftForm({ defaultStart, onAdd }: { defaultStart: string; onAdd: (s: { start_time: string; end_time: string; max_volunteers: number }) => void }) {
-  const [start, setStart] = useState(isoToLocal(defaultStart))
-  const [end, setEnd] = useState('')
-  const [max, setMax] = useState(2)
+function ShiftForm({ defaultStart, initial, submitLabel = '+ Créneau', onCancel, onAdd }: {
+  defaultStart?: string
+  initial?: { start_time: string; end_time: string; max_volunteers: number }
+  submitLabel?: string
+  onCancel?: () => void
+  onAdd: (s: { start_time: string; end_time: string; max_volunteers: number }) => void
+}) {
+  const [start, setStart] = useState(isoToLocal(initial?.start_time ?? defaultStart ?? ''))
+  const [end, setEnd] = useState(initial ? isoToLocal(initial.end_time) : '')
+  const [max, setMax] = useState(initial?.max_volunteers ?? 2)
   return (
     <form className="row wrap" onSubmit={(e) => { e.preventDefault(); onAdd({ start_time: localToISO(start), end_time: localToISO(end), max_volunteers: max }) }}>
       <label className="inline">Début<input required type="datetime-local" value={start} onChange={(e) => setStart(e.target.value)} /></label>
       <label className="inline">Fin<input required type="datetime-local" value={end} onChange={(e) => setEnd(e.target.value)} /></label>
       <label className="inline">Places<input required type="number" min={1} value={max} onChange={(e) => setMax(Number(e.target.value))} /></label>
-      <button className="btn">+ Créneau</button>
+      <button className="btn">{submitLabel}</button>
+      {onCancel && <button type="button" className="btn ghost" onClick={onCancel}>Annuler</button>}
     </form>
   )
 }

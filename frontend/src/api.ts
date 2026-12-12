@@ -99,6 +99,8 @@ export const api = {
   deletePost: (id: number) => request<void>('DELETE', `/posts/${id}`),
   createShift: (postId: number, s: { start_time: string; end_time: string; max_volunteers: number }) =>
     request<unknown>('POST', `/posts/${postId}/shifts`, s),
+  updateShift: (id: number, s: { start_time: string; end_time: string; max_volunteers: number }) =>
+    request<unknown>('PUT', `/shifts/${id}`, s),
   deleteShift: (id: number) => request<void>('DELETE', `/shifts/${id}`),
   adminAssign: (shiftId: number, userId: number) =>
     request<unknown>('POST', `/shifts/${shiftId}/assignments`, { user_id: userId }),

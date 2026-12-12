@@ -306,6 +306,33 @@ func TestAdminAssignUnassign(t *testing.T) {
 	admin.expect(404, "DELETE", fmt.Sprintf("%s/%d", path, volID), nil)
 }
 
+func TestUpdateShift(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.user("admin@x.fr", "admin")
+	v1, _ := e.user("v1@x.fr", "volunteer")
+	v2, _ := e.user("v2@x.fr", "volunteer")
+	s := e.seed(admin, true)
+	put := func(id int64, start, end string, max int) map[string]any {
+		return map[string]any{"start_time": start, "end_time": end, "max_volunteers": max}
+	}
+	path := func(id int64) string { return fmt.Sprintf("/api/shifts/%d", id) }
+
+	v1.expect(403, "PUT", path(s.shiftA), put(s.shiftA, "2026-06-01T18:00:00Z", "2026-06-01T19:00:00Z", 1))
+	admin.expect(404, "PUT", path(9999), put(0, "2026-06-01T18:00:00Z", "2026-06-01T19:00:00Z", 1))
+	admin.expect(400, "PUT", path(s.shiftA), put(s.shiftA, "2026-06-01T20:00:00Z", "2026-06-01T19:00:00Z", 1))
+
+	// Changement d'horaire sans inscrit.
+	admin.expect(200, "PUT", path(s.shiftA), put(s.shiftA, "2026-06-01T17:00:00Z", "2026-06-01T19:00:00Z", 1))
+
+	// Inscrits : capacité et chevauchement protégés.
+	v1.expect(201, "POST", fmt.Sprintf("/api/shifts/%d/signup", s.shiftA), nil) // 17-19
+	v1.expect(201, "POST", fmt.Sprintf("/api/shifts/%d/signup", s.shiftB), nil) // 20-22
+	v2.expect(201, "POST", fmt.Sprintf("/api/shifts/%d/signup", s.shiftB), nil)
+	admin.expect(409, "PUT", path(s.shiftB), put(s.shiftB, "2026-06-01T20:00:00Z", "2026-06-01T22:00:00Z", 1)) // 2 inscrits > 1
+	admin.expect(409, "PUT", path(s.shiftA), put(s.shiftA, "2026-06-01T17:00:00Z", "2026-06-01T21:00:00Z", 1)) // chevauche B pour v1
+	admin.expect(200, "PUT", path(s.shiftA), put(s.shiftA, "2026-06-01T17:00:00Z", "2026-06-01T20:00:00Z", 1)) // adjacent OK
+}
+
 func TestShiftValidation(t *testing.T) {
 	e := newEnv(t)
 	admin, _ := e.user("admin@x.fr", "admin")
