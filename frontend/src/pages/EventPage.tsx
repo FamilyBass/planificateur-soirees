@@ -9,6 +9,7 @@ export default function EventPage() {
   const [ev, setEv] = useState<EventDetail | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState<number | null>(null)
+  const [tab, setTab] = useState<'signup' | 'global'>('signup')
 
   const load = useCallback(() => api.event(Number(id)).then(setEv).catch((e) => setError(e.message)), [id])
   useEffect(() => { load() }, [load])
@@ -39,7 +40,14 @@ export default function EventPage() {
       {error && <p className="alert error" role="alert">{error}</p>}
       {ev.posts.length === 0 && <p className="muted">Aucun poste défini pour cette soirée.</p>}
 
-      {ev.posts.map((p) => (
+      <div className="tabs" role="tablist">
+        <button role="tab" aria-selected={tab === 'signup'} className={tab === 'signup' ? 'active' : ''} onClick={() => setTab('signup')}>Inscriptions</button>
+        <button role="tab" aria-selected={tab === 'global'} className={tab === 'global' ? 'active' : ''} onClick={() => setTab('global')}>Planning global</button>
+      </div>
+
+      {tab === 'global' && <GlobalPlanning ev={ev} meId={user?.id} />}
+
+      {tab === 'signup' && ev.posts.map((p) => (
         <section key={p.id} className="card post">
           <h2>{p.name}</h2>
           {p.description && <p className="muted small">{p.description}</p>}
@@ -69,5 +77,38 @@ export default function EventPage() {
         </section>
       ))}
     </>
+  )
+}
+
+function GlobalPlanning({ ev, meId }: { ev: EventDetail; meId?: number }) {
+  const rows = ev.posts
+    .flatMap((p) => p.shifts.map((s) => ({ post: p.name, s })))
+    .sort((a, b) => a.s.start_time.localeCompare(b.s.start_time) || a.post.localeCompare(b.post))
+  if (rows.length === 0) return <p className="muted">Aucun créneau défini pour cette soirée.</p>
+  return (
+    <section className="card post">
+      {rows.map(({ post, s }) => {
+        const full = s.volunteers.length >= s.max_volunteers
+        return (
+          <div key={s.id} className="shift">
+            <div className="shift-info">
+              <div>
+                <strong>{fmtRange(s.start_time, s.end_time)}</strong> · {post}
+                <span className={'count' + (full ? ' full' : '')}>{s.volunteers.length}/{s.max_volunteers}</span>
+              </div>
+              {s.volunteers.length === 0 ? (
+                <span className="muted small">Personne pour l’instant</span>
+              ) : (
+                <div className="chips">
+                  {s.volunteers.map((v) => (
+                    <span key={v.user_id} className="chip" style={{ paddingRight: '0.7rem', fontWeight: v.user_id === meId ? 700 : undefined }}>{v.pseudo}</span>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )
+      })}
+    </section>
   )
 }
