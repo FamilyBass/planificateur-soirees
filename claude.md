@@ -59,3 +59,6 @@ family-planning/
 ├── .github/workflows/build.yml # Pipeline CI build front + cross-compile Go ARM
 ├── CLAUDE.md
 └── go.mod
+## 5. Workflow Git
+- Faire un **commit Git local** (`git add` + `git commit`, en **Conventional Commits** : `feat:`, `fix:`, `test:`, `ci:`, `docs:`, `chore:`…) dès qu'un bloc majeur est terminé et que ses tests/builds passent.
+- **Ne jamais faire de `git push`** (aucun envoi vers un dépôt distant sans demande explicite de l'utilisateur).

@@ -1,0 +1,449 @@
+package handlers_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"testing/fstest"
+
+	"family-planning/internal/auth"
+	"family-planning/internal/database"
+	"family-planning/internal/handlers"
+	"family-planning/internal/models"
+)
+
+type env struct {
+	t     *testing.T
+	store *models.Store
+	srv   *httptest.Server
+}
+
+func newEnv(t *testing.T) *env {
+	t.Helper()
+	db, err := database.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	store := models.NewStore(db)
+	mgr := &auth.Manager{Store: store, Secret: "test"}
+	static := fstest.MapFS{
+		"index.html":    {Data: []byte("<html>SPA</html>")},
+		"assets/app.js": {Data: []byte("console.log(1)")},
+	}
+	srv := httptest.NewServer(handlers.NewServer(store, mgr, static))
+	t.Cleanup(srv.Close)
+	return &env{t: t, store: store, srv: srv}
+}
+
+// client garde le cookie de session.
+type client struct {
+	e      *env
+	cookie *http.Cookie
+}
+
+func (e *env) anon() *client { return &client{e: e} }
+
+func (c *client) do(method, path string, body any) (int, []byte) {
+	c.e.t.Helper()
+	var rd *bytes.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		rd = bytes.NewReader(b)
+	} else {
+		rd = bytes.NewReader(nil)
+	}
+	req, _ := http.NewRequest(method, c.e.srv.URL+path, rd)
+	if c.cookie != nil {
+		req.AddCookie(c.cookie)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		c.e.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	for _, ck := range resp.Cookies() {
+		if ck.Name == auth.CookieName && ck.MaxAge >= 0 {
+			c.cookie = ck
+		}
+	}
+	var buf bytes.Buffer
+	buf.ReadFrom(resp.Body)
+	return resp.StatusCode, buf.Bytes()
+}
+
+func (c *client) expect(want int, method, path string, body any) []byte {
+	c.e.t.Helper()
+	got, b := c.do(method, path, body)
+	if got != want {
+		c.e.t.Fatalf("%s %s: attendu %d, reçu %d (%s)", method, path, want, got, b)
+	}
+	return b
+}
+
+// user crée un compte actif directement en base puis se connecte.
+func (e *env) user(email, role string) (*client, int64) {
+	e.t.Helper()
+	h, _ := auth.HashPassword("password123")
+	u, err := e.store.CreateUser(email, email, "", h, role, "active")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	c := e.anon()
+	c.expect(200, "POST", "/api/auth/login", map[string]string{"email": email, "password": "password123"})
+	return c, u.ID
+}
+
+type seeded struct{ event, post, shiftA, shiftB, shiftOverlap int64 }
+
+func (e *env) seed(admin *client, published bool) seeded {
+	e.t.Helper()
+	var ev models.Event
+	json.Unmarshal(admin.expect(201, "POST", "/api/events", map[string]any{
+		"title": "Soirée test", "date_start": "2026-06-01T18:00:00Z", "date_end": "2026-06-02T04:00:00Z",
+		"location": "Hangar", "is_published": published}), &ev)
+	var p models.Post
+	json.Unmarshal(admin.expect(201, "POST", fmt.Sprintf("/api/events/%d/posts", ev.ID), map[string]any{"name": "Bar"}), &p)
+	mk := func(s, en string, max int) int64 {
+		var sh models.Shift
+		json.Unmarshal(admin.expect(201, "POST", fmt.Sprintf("/api/posts/%d/shifts", p.ID),
+			map[string]any{"start_time": s, "end_time": en, "max_volunteers": max}), &sh)
+		return sh.ID
+	}
+	return seeded{
+		event:        ev.ID,
+		post:         p.ID,
+		shiftA:       mk("2026-06-01T18:00:00Z", "2026-06-01T20:00:00Z", 1),
+		shiftB:       mk("2026-06-01T20:00:00Z", "2026-06-01T22:00:00Z", 2),
+		shiftOverlap: mk("2026-06-01T19:00:00Z", "2026-06-01T21:00:00Z", 2),
+	}
+}
+
+func TestBootstrapAdmin(t *testing.T) {
+	e := newEnv(t)
+	if err := auth.Bootstrap(e.store, "root@x.fr", "supersecret", "root"); err != nil {
+		t.Fatal(err)
+	}
+	// Idempotent : un second appel ne crée rien.
+	if err := auth.Bootstrap(e.store, "other@x.fr", "supersecret", "other"); err != nil {
+		t.Fatal(err)
+	}
+	users, _ := e.store.ListUsers("")
+	if len(users) != 1 || users[0].Role != "admin" || users[0].Status != "active" {
+		t.Fatalf("bootstrap inattendu: %+v", users)
+	}
+	c := e.anon()
+	c.expect(200, "POST", "/api/auth/login", map[string]string{"email": "root@x.fr", "password": "supersecret"})
+}
+
+func TestRegistrationWorkflow(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.user("admin@x.fr", "admin")
+	c := e.anon()
+
+	c.expect(400, "POST", "/api/auth/register", map[string]string{"pseudo": "a", "email": "bad", "password": "password123"})
+	c.expect(400, "POST", "/api/auth/register", map[string]string{"pseudo": "a", "email": "a@x.fr", "password": "short"})
+	c.expect(201, "POST", "/api/auth/register", map[string]string{"pseudo": "Neo", "email": "neo@x.fr", "password": "password123"})
+	c.expect(409, "POST", "/api/auth/register", map[string]string{"pseudo": "Neo2", "email": "NEO@x.fr", "password": "password123"})
+
+	// Compte pending : pas de connexion, pas d'accès.
+	c.expect(403, "POST", "/api/auth/login", map[string]string{"email": "neo@x.fr", "password": "password123"})
+	c.expect(401, "GET", "/api/events", nil)
+
+	var pending []models.User
+	json.Unmarshal(admin.expect(200, "GET", "/api/admin/users?status=pending", nil), &pending)
+	if len(pending) != 1 {
+		t.Fatalf("1 demande attendue, reçu %d", len(pending))
+	}
+	id := pending[0].ID
+	admin.expect(400, "POST", fmt.Sprintf("/api/admin/users/%d/approve", id), map[string]string{"role": "root"})
+	admin.expect(200, "POST", fmt.Sprintf("/api/admin/users/%d/approve", id), map[string]string{"role": "volunteer"})
+	admin.expect(404, "POST", fmt.Sprintf("/api/admin/users/%d/approve", id), map[string]string{"role": "volunteer"})
+
+	c.expect(200, "POST", "/api/auth/login", map[string]string{"email": "neo@x.fr", "password": "password123"})
+	c.expect(200, "GET", "/api/events", nil)
+	c.expect(401, "POST", "/api/auth/login", map[string]string{"email": "neo@x.fr", "password": "wrong-password"})
+
+	// Refus d'une demande.
+	c.expect(201, "POST", "/api/auth/register", map[string]string{"pseudo": "Bad", "email": "bad@x.fr", "password": "password123"})
+	u, _ := e.store.UserByEmail("bad@x.fr")
+	admin.expect(204, "POST", fmt.Sprintf("/api/admin/users/%d/reject", u.ID), nil)
+	if _, err := e.store.UserByEmail("bad@x.fr"); err == nil {
+		t.Fatal("la demande refusée devrait être supprimée")
+	}
+	// Refuser un compte actif est interdit.
+	admin.expect(409, "POST", fmt.Sprintf("/api/admin/users/%d/reject", id), nil)
+}
+
+func TestLogoutInvalidatesSession(t *testing.T) {
+	e := newEnv(t)
+	c, _ := e.user("v@x.fr", "volunteer")
+	c.expect(200, "GET", "/api/auth/me", nil)
+	old := c.cookie
+	c.expect(204, "POST", "/api/auth/logout", nil)
+	c.cookie = old
+	c.expect(401, "GET", "/api/auth/me", nil)
+}
+
+func TestSessionCookieIsHttpOnly(t *testing.T) {
+	e := newEnv(t)
+	h, _ := auth.HashPassword("password123")
+	e.store.CreateUser("a", "a@x.fr", "", h, "admin", "active")
+	b, _ := json.Marshal(map[string]string{"email": "a@x.fr", "password": "password123"})
+	resp, err := http.Post(e.srv.URL+"/api/auth/login", "application/json", bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	for _, ck := range resp.Cookies() {
+		if ck.Name == auth.CookieName {
+			if !ck.HttpOnly {
+				t.Fatal("cookie non HttpOnly")
+			}
+			return
+		}
+	}
+	t.Fatal("cookie de session absent")
+}
+
+func TestRolePermissions(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.user("admin@x.fr", "admin")
+	vol, _ := e.user("vol@x.fr", "volunteer")
+	view, _ := e.user("view@x.fr", "viewer")
+	s := e.seed(admin, true)
+
+	ev := map[string]any{"title": "x", "date_start": "2026-06-01T18:00:00Z", "date_end": "2026-06-02T04:00:00Z"}
+	for name, c := range map[string]*client{"volunteer": vol, "viewer": view, "anon": e.anon()} {
+		want := 403
+		if name == "anon" {
+			want = 401
+		}
+		c.expect(want, "POST", "/api/events", ev)
+		c.expect(want, "DELETE", fmt.Sprintf("/api/events/%d", s.event), nil)
+		c.expect(want, "GET", "/api/admin/users", nil)
+		c.expect(want, "POST", fmt.Sprintf("/api/events/%d/posts", s.event), map[string]any{"name": "x"})
+	}
+
+	// Lecture autorisée pour tout compte actif.
+	for _, c := range []*client{admin, vol, view} {
+		c.expect(200, "GET", fmt.Sprintf("/api/events/%d", s.event), nil)
+	}
+
+	// Un viewer ne peut pas s'inscrire ni se désinscrire.
+	view.expect(403, "POST", fmt.Sprintf("/api/shifts/%d/signup", s.shiftB), nil)
+	view.expect(403, "DELETE", fmt.Sprintf("/api/shifts/%d/signup", s.shiftB), nil)
+	// Un volunteer ne peut pas affecter quelqu'un d'autre.
+	vol.expect(403, "POST", fmt.Sprintf("/api/shifts/%d/assignments", s.shiftB), map[string]any{"user_id": 1})
+}
+
+func TestUnpublishedEventHiddenFromNonAdmin(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.user("admin@x.fr", "admin")
+	vol, _ := e.user("vol@x.fr", "volunteer")
+	s := e.seed(admin, false)
+
+	var list []models.Event
+	json.Unmarshal(vol.expect(200, "GET", "/api/events", nil), &list)
+	if len(list) != 0 {
+		t.Fatalf("le bénévole ne doit pas voir de soirée non publiée: %d", len(list))
+	}
+	vol.expect(404, "GET", fmt.Sprintf("/api/events/%d", s.event), nil)
+	vol.expect(404, "POST", fmt.Sprintf("/api/shifts/%d/signup", s.shiftA), nil)
+	json.Unmarshal(admin.expect(200, "GET", "/api/events", nil), &list)
+	if len(list) != 1 {
+		t.Fatal("l'admin doit voir la soirée non publiée")
+	}
+}
+
+func TestSignupCapacityOverlapAndUnsignup(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.user("admin@x.fr", "admin")
+	v1, _ := e.user("v1@x.fr", "volunteer")
+	v2, _ := e.user("v2@x.fr", "volunteer")
+	s := e.seed(admin, true)
+	su := func(id int64) string { return fmt.Sprintf("/api/shifts/%d/signup", id) }
+
+	v1.expect(201, "POST", su(s.shiftA), nil)
+	v1.expect(409, "POST", su(s.shiftA), nil) // doublon
+	v2.expect(409, "POST", su(s.shiftA), nil) // capacité 1 atteinte
+
+	v1.expect(409, "POST", su(s.shiftOverlap), nil) // chevauche A (19-21 vs 18-20)
+	v1.expect(201, "POST", su(s.shiftB), nil)       // adjacent (20-22) : OK
+
+	var mine []models.MyAssignment
+	json.Unmarshal(v1.expect(200, "GET", "/api/me/assignments", nil), &mine)
+	if len(mine) != 2 || mine[0].ShiftID != s.shiftA || mine[0].PostName != "Bar" {
+		t.Fatalf("planning perso inattendu: %+v", mine)
+	}
+
+	v1.expect(204, "DELETE", su(s.shiftA), nil)
+	v1.expect(404, "DELETE", su(s.shiftA), nil)
+	v2.expect(201, "POST", su(s.shiftA), nil) // la place est libérée
+
+	var d models.EventDetail
+	json.Unmarshal(v2.expect(200, "GET", fmt.Sprintf("/api/events/%d", s.event), nil), &d)
+	if len(d.Posts) != 1 || len(d.Posts[0].Shifts) != 3 {
+		t.Fatalf("détail inattendu: %+v", d)
+	}
+}
+
+func TestAdminAssignUnassign(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.user("admin@x.fr", "admin")
+	_, volID := e.user("v@x.fr", "volunteer")
+	_, viewID := e.user("w@x.fr", "viewer")
+	s := e.seed(admin, true)
+
+	path := fmt.Sprintf("/api/shifts/%d/assignments", s.shiftA)
+	admin.expect(400, "POST", path, map[string]any{"user_id": viewID})
+	admin.expect(404, "POST", path, map[string]any{"user_id": 9999})
+	admin.expect(201, "POST", path, map[string]any{"user_id": volID})
+	admin.expect(204, "DELETE", fmt.Sprintf("%s/%d", path, volID), nil)
+	admin.expect(404, "DELETE", fmt.Sprintf("%s/%d", path, volID), nil)
+}
+
+func TestShiftValidation(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.user("admin@x.fr", "admin")
+	s := e.seed(admin, true)
+	p := fmt.Sprintf("/api/posts/%d/shifts", s.post)
+	admin.expect(400, "POST", p, map[string]any{"start_time": "2026-06-01T20:00:00Z", "end_time": "2026-06-01T19:00:00Z", "max_volunteers": 1})
+	admin.expect(400, "POST", p, map[string]any{"start_time": "2026-06-01T18:00:00Z", "end_time": "2026-06-01T19:00:00Z", "max_volunteers": 0})
+	admin.expect(400, "POST", p, map[string]any{"start_time": "nope", "end_time": "2026-06-01T19:00:00Z", "max_volunteers": 1})
+	admin.expect(404, "POST", "/api/posts/9999/shifts", map[string]any{"start_time": "2026-06-01T18:00:00Z", "end_time": "2026-06-01T19:00:00Z", "max_volunteers": 1})
+	// Fuseaux : 20:00+02:00 == 18:00Z, normalisé en UTC.
+	var sh models.Shift
+	json.Unmarshal(admin.expect(201, "POST", p, map[string]any{"start_time": "2026-06-01T20:00:00+02:00", "end_time": "2026-06-01T21:00:00+02:00", "max_volunteers": 1}), &sh)
+	if sh.StartTime != "2026-06-01T18:00:00Z" {
+		t.Fatalf("heure non normalisée: %s", sh.StartTime)
+	}
+}
+
+func TestDeleteCascade(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.user("admin@x.fr", "admin")
+	vol, volID := e.user("v@x.fr", "volunteer")
+	s := e.seed(admin, true)
+	vol.expect(201, "POST", fmt.Sprintf("/api/shifts/%d/signup", s.shiftA), nil)
+
+	count := func() (n int) {
+		e.store.DB.QueryRow(`SELECT COUNT(*) FROM assignments`).Scan(&n)
+		return
+	}
+	// Suppression d'un profil : inscriptions et sessions supprimées en cascade.
+	admin.expect(204, "DELETE", fmt.Sprintf("/api/admin/users/%d", volID), nil)
+	if count() != 0 {
+		t.Fatal("les inscriptions devraient être supprimées en cascade")
+	}
+	vol.expect(401, "GET", "/api/auth/me", nil)
+
+	// Suppression d'une soirée : postes, créneaux, inscriptions en cascade.
+	v2, _ := e.user("v2@x.fr", "volunteer")
+	v2.expect(201, "POST", fmt.Sprintf("/api/shifts/%d/signup", s.shiftA), nil)
+	admin.expect(204, "DELETE", fmt.Sprintf("/api/events/%d", s.event), nil)
+	var n int
+	e.store.DB.QueryRow(`SELECT (SELECT COUNT(*) FROM posts)+(SELECT COUNT(*) FROM shifts)+(SELECT COUNT(*) FROM assignments)`).Scan(&n)
+	if n != 0 {
+		t.Fatalf("cascade incomplète: %d lignes restantes", n)
+	}
+	admin.expect(404, "DELETE", fmt.Sprintf("/api/events/%d", s.event), nil)
+}
+
+func TestLastAdminProtection(t *testing.T) {
+	e := newEnv(t)
+	admin, adminID := e.user("admin@x.fr", "admin")
+
+	admin.expect(409, "DELETE", fmt.Sprintf("/api/admin/users/%d", adminID), nil)
+	admin.expect(409, "PUT", fmt.Sprintf("/api/admin/users/%d/role", adminID), map[string]string{"role": "volunteer"})
+
+	// Avec un second admin actif, c'est possible.
+	_, id2 := e.user("admin2@x.fr", "admin")
+	admin.expect(204, "PUT", fmt.Sprintf("/api/admin/users/%d/role", id2), map[string]string{"role": "volunteer"})
+	admin.expect(409, "DELETE", fmt.Sprintf("/api/admin/users/%d", adminID), nil)
+	admin.expect(400, "PUT", fmt.Sprintf("/api/admin/users/%d/role", id2), map[string]string{"role": "king"})
+	admin.expect(404, "PUT", "/api/admin/users/9999/role", map[string]string{"role": "viewer"})
+}
+
+func TestPurgeUsers(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.user("admin@x.fr", "admin")
+	e.user("v1@x.fr", "volunteer")
+	e.user("v2@x.fr", "volunteer")
+	e.user("w@x.fr", "viewer")
+	h, _ := auth.HashPassword("password123")
+	e.store.CreateUser("p", "p@x.fr", "", h, "viewer", "pending")
+
+	admin.expect(400, "POST", "/api/admin/users/purge", map[string]any{"roles": []string{"admin"}})
+	var res map[string]int64
+	json.Unmarshal(admin.expect(200, "POST", "/api/admin/users/purge", map[string]any{"roles": []string{"volunteer", "viewer"}}), &res)
+	if res["deleted"] != 3 {
+		t.Fatalf("3 suppressions attendues, reçu %d", res["deleted"])
+	}
+	users, _ := e.store.ListUsers("")
+	if len(users) != 2 { // admin + demande pending préservée
+		t.Fatalf("2 comptes attendus (admin + pending), reçu %d", len(users))
+	}
+}
+
+func TestSPAFallback(t *testing.T) {
+	e := newEnv(t)
+	get := func(p string) (int, string) {
+		resp, err := http.Get(e.srv.URL + p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var buf bytes.Buffer
+		buf.ReadFrom(resp.Body)
+		return resp.StatusCode, buf.String()
+	}
+	if code, body := get("/"); code != 200 || body != "<html>SPA</html>" {
+		t.Fatalf("/ : %d %q", code, body)
+	}
+	if code, body := get("/planning/42"); code != 200 || body != "<html>SPA</html>" {
+		t.Fatalf("route SPA : %d %q", code, body)
+	}
+	if code, body := get("/assets/app.js"); code != 200 || body != "console.log(1)" {
+		t.Fatalf("asset : %d %q", code, body)
+	}
+	if code, _ := get("/api/inconnu"); code != 404 {
+		t.Fatalf("route API inconnue doit être 404, reçu %d", code)
+	}
+}
+
+func TestMigrationsAndPragmas(t *testing.T) {
+	db, err := database.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var fk int
+	db.QueryRow(`PRAGMA foreign_keys`).Scan(&fk)
+	if fk != 1 {
+		t.Fatal("foreign_keys doit être activé")
+	}
+	if err := database.Migrate(db); err != nil { // idempotent
+		t.Fatal(err)
+	}
+}
+
+func TestWALAndBackupOnFile(t *testing.T) {
+	path := t.TempDir() + "/t.db"
+	db, err := database.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var mode string
+	db.QueryRow(`PRAGMA journal_mode`).Scan(&mode)
+	if mode != "wal" {
+		t.Fatalf("journal_mode=%s, wal attendu", mode)
+	}
+	if err := database.Backup(db, t.TempDir()+"/b.db"); err != nil {
+		t.Fatal(err)
+	}
+}

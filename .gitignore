@@ -1,0 +1,10 @@
+frontend/node_modules/
+frontend/dist/*
+!frontend/dist/.gitkeep
+*.db
+*.db-wal
+*.db-shm
+/bin/
+/family-planning*
+!/cmd/family-planning/
+!/deploy/family-planning.service
