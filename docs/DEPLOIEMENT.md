@@ -228,62 +228,110 @@ sudo systemctl enable --now fail2ban
 
 ## 7. Exposer l'application sur Internet
 
-Choisis **une** option. Dans tous les cas, l'application est servie en **HTTPS** et son port 8080 reste fermé.
+Choisis **une** option. Dans tous les cas, l'application est servie en **HTTPS** et son port 8080 reste fermé (elle n'écoute que sur `127.0.0.1`).
 
-| | A. Reverse proxy Caddy + redirection de ports | B. Cloudflare Tunnel (recommandé pour la sécurité) |
+### 7.1 Comparatif
+
+| | **A. Gratuit : Caddy + DuckDNS** | **B. Payant : Cloudflare Tunnel** |
 |---|---|---|
-| Port ouvert sur la box | 80 et 443 | **Aucun** |
+| Coût | **0 €** (sous-domaine `xxx.duckdns.org`, certificat Let's Encrypt gratuit) | Service gratuit, mais **nom de domaine à acheter** (environ 5 à 15 € par an selon l'extension) |
+| Port ouvert sur la box | **80 et 443** | **Aucun** |
 | IP de la maison visible | Oui | Non |
 | Protection anti-bots / DDoS | Non | Oui (côté Cloudflare) |
-| Fonctionne derrière CGNAT (4G, certaines box) | Non | Oui |
-| Nécessite | Un nom de domaine (ou DuckDNS gratuit) | Un domaine géré chez Cloudflare (gratuit) |
+| Limitation des tentatives de connexion | Non (à ajouter dans l'app) | Possible (règle *rate limiting* Cloudflare) |
+| Fonctionne derrière CGNAT | **Non** | **Oui** |
+| Compatible avec le Pi en Wi-Fi invité | Probablement non (voir 7.2) | **Oui** |
+| Mise en place | Moyenne (redirection de ports, DuckDNS, Caddy) | Simple (une commande `cloudflared`, rien sur la box) |
+| Dépendance à un tiers | DuckDNS (service gratuit, sans garantie) | Cloudflare (trafic transitant par leurs serveurs) |
 
-### Option B : Cloudflare Tunnel (aucun port à ouvrir)
-1. Ajoute ton domaine à un compte Cloudflare gratuit (changement des serveurs DNS chez ton registrar).
-2. Dans *Zero Trust → Networks → Tunnels*, crée un tunnel, puis suis la commande d'installation de `cloudflared` pour Linux ARM64 affichée sur la page.
-3. Ajoute un *Public Hostname* : `planning.exemple.fr` → service `HTTP` → `localhost:8080`.
-4. Dans `/etc/family-planning/env` : `FAMILY_PLANNING_SECURE_COOKIES=true`, puis `sudo systemctl restart family-planning`.
-5. Ufw : **ne rien ouvrir** (retire les règles 80/443 : `sudo ufw delete allow 80/tcp`, idem 443).
-6. Dans Cloudflare, active *SSL/TLS → Full* et *Always Use HTTPS*. Option : une règle de limitation de débit sur `/api/*` (Security → WAF → Rate limiting).
+**Recommandations**
+- **Budget zéro et box compatible :** option A, en suivant strictement la checklist de fin de section.
+- **Tu peux payer un domaine ou ta box est en CGNAT :** option B. C'est la plus sûre et la plus simple, et la seule qui marche si l'IP est partagée.
+- **Application utilisée seulement par quelques personnes de confiance :** Tailscale (VPN gratuit, aucun port ouvert, chaque personne installe l'app) est une troisième voie, la plus fermée mais la moins pratique pour des bénévoles.
 
-### Option A : Caddy + redirection de ports
-1. **Nom de domaine.** Soit un domaine à toi, soit un sous-domaine gratuit sur https://www.duckdns.org (installe leur script de mise à jour d'IP en cron : ton IP publique change).
-2. **Installer Caddy** (certificat HTTPS Let's Encrypt automatique) :
+### 7.2 Cas particulier : Livebox 6 (Orange / Sosh)
+Informations issues de témoignages de la communauté Orange/Sosh, pas de la documentation officielle : **vérifie-les sur ta box**.
+
+- **CGNAT.** Certaines lignes Orange/Sosh sont passées en IPv4 partagée (CGNAT), ce qui bloque toute redirection de ports. Test : compare l'adresse IP WAN affichée dans l'interface de la Livebox (`http://livebox/`, *Informations système*) avec celle que renvoie `curl ifconfig.me` depuis le Pi. **Si elles diffèrent, ou si l'adresse WAN commence par `100.64` à `100.127`, tu es en CGNAT** : l'option A est impossible sans demander au support une IP publique (« IPv4 full stack »). Choisis alors l'option B.
+- **Réseau invité.** Il existe uniquement en **Wi-Fi** (pas sur les prises Ethernet : un port RJ45 donne toujours accès au réseau principal). Il est isolé du réseau principal. Les VLAN ne sont pas proposés.
+- **Redirection de ports vers le réseau invité.** Ce n'est pas l'usage prévu et je n'ai pas trouvé de confirmation que cela fonctionne. Teste : active le Wi-Fi invité, connecte-y le Pi, réserve-lui une IP fixe (*Baux DHCP statiques*) puis essaie de créer la règle dans *Paramètres avancés → Réseau → NAT/PAT*. Si le Pi n'apparaît pas dans la liste des appareils, c'est impossible.
+- **Si tu veux isoler le Pi ET rediriger des ports :** ajoute un petit routeur (environ 20 à 30 €) branché sur la Livebox. Redirige 80/443 de la Livebox vers l'IP du routeur, puis du routeur vers le Pi. Le Pi vit dans le réseau du routeur, séparé du reste de tes appareils (double NAT : c'est normal).
+- **Avec l'option B**, rien de tout cela n'est nécessaire : le Pi peut rester en Wi-Fi invité.
+
+Dans tous les cas, désactive l'administration à distance de la Livebox et garde un mot de passe d'admin fort.
+
+---
+
+### 7.3 Option A : Caddy + DuckDNS (gratuit)
+
+**1. Sous-domaine DuckDNS**
+1. Connecte-toi sur https://www.duckdns.org (compte Google, GitHub, etc.) et crée un sous-domaine, par exemple `monasso.duckdns.org`. Note ton **token**.
+2. Garde le token dans un fichier lisible par root seulement, puis crée le script de mise à jour de l'IP (ton IP publique change) :
    ```bash
-   sudo apt install -y caddy
-   sudo tee /etc/caddy/Caddyfile >/dev/null <<'EOT'
-   planning.exemple.fr {
-       encode gzip
-       reverse_proxy 127.0.0.1:8080
-       header {
-           Strict-Transport-Security "max-age=31536000"
-           X-Content-Type-Options "nosniff"
-           Referrer-Policy "same-origin"
-       }
-   }
+   sudo install -m 600 /dev/null /etc/duckdns.conf
+   sudo tee /etc/duckdns.conf >/dev/null <<'EOT'
+   DUCKDNS_DOMAIN=monasso
+   DUCKDNS_TOKEN=colle-ton-token-ici
    EOT
-   sudo systemctl reload caddy
+   sudo tee /usr/local/bin/duckdns-update >/dev/null <<'EOT'
+   #!/usr/bin/env bash
+   . /etc/duckdns.conf
+   curl -fsS "https://www.duckdns.org/update?domains=${DUCKDNS_DOMAIN}&token=${DUCKDNS_TOKEN}&ip=" 
+   echo
+   EOT
+   sudo chmod 755 /usr/local/bin/duckdns-update
+   echo '*/5 * * * * root /usr/local/bin/duckdns-update >> /var/log/duckdns.log 2>&1' | sudo tee /etc/cron.d/duckdns
+   sudo /usr/local/bin/duckdns-update      # doit afficher : OK
    ```
-3. Dans `/etc/family-planning/env` : `FAMILY_PLANNING_SECURE_COOKIES=true`, puis `sudo systemctl restart family-planning`.
-4. **Sur la box** (interface d'administration, rubrique *NAT/PAT*, *Redirection de ports* ou *Serveur virtuel*) : redirige uniquement
-   - TCP **80** → IP fixe du Pi, port 80 (nécessaire à Let's Encrypt)
-   - TCP **443** → IP fixe du Pi, port 443
+   `ip=` vide : DuckDNS prend l'adresse IP d'où vient la requête. Vérifie avec `nslookup monasso.duckdns.org`.
 
-   Rien d'autre : ni 22, ni 8080. **N'active pas la « DMZ »** ni l'UPnP pour ce Pi.
-5. Teste depuis l'extérieur (4G, sans Wi-Fi) : `https://planning.exemple.fr`. Vérifie le cadenas et que `http://` redirige vers `https://`.
-6. Contrôle les ports vus d'Internet avec un scanner externe (par exemple https://www.shodan.io/host/<ton-ip> ou `nmap` depuis un autre réseau) : seuls 80 et 443 doivent répondre.
+**2. Caddy** (certificat HTTPS Let's Encrypt automatique, validation HTTP-01 sur le port 80, aucun plugin nécessaire) :
+```bash
+sudo apt install -y caddy
+sudo tee /etc/caddy/Caddyfile >/dev/null <<'EOT'
+monasso.duckdns.org {
+    encode gzip
+    reverse_proxy 127.0.0.1:8080
+    header {
+        Strict-Transport-Security "max-age=31536000"
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "same-origin"
+    }
+}
+EOT
+sudo systemctl reload caddy
+```
 
-### Checklist avant d'ouvrir
+**3. Application** : dans `/etc/family-planning/env`, mets `FAMILY_PLANNING_SECURE_COOKIES=true` puis `sudo systemctl restart family-planning`.
+
+**4. Pare-feu local** : `sudo ufw allow 80/tcp && sudo ufw allow 443/tcp` (voir §6.2).
+
+**5. Box** : redirige uniquement TCP **80** et TCP **443** vers l'IP fixe du Pi (ou du routeur intermédiaire, voir 7.2). Rien d'autre : ni 22, ni 8080. **Pas de DMZ, pas d'UPnP.**
+
+**6. Test** depuis l'extérieur (4G, Wi-Fi coupé) : `https://monasso.duckdns.org` doit s'ouvrir avec le cadenas, et `http://` doit rediriger vers `https://`. Si le certificat n'est pas délivré : `journalctl -u caddy -n 50`.
+
+### 7.4 Option B : Cloudflare Tunnel (domaine payant, rien à ouvrir)
+1. **Acheter un nom de domaine** (Cloudflare Registrar le vend au prix coûtant, d'autres registrars conviennent) et le rattacher à un compte Cloudflare gratuit (offre *Free*). Un sous-domaine DuckDNS ne convient pas : Cloudflare doit gérer le DNS du domaine.
+2. Dans *Zero Trust → Networks → Tunnels*, crée un tunnel et exécute sur le Pi la commande d'installation de `cloudflared` (Linux, ARM64) affichée sur la page. Il se lance comme un service systemd.
+3. Ajoute un *Public Hostname* : `planning.exemple.fr` → type `HTTP` → URL `localhost:8080`.
+4. Dans `/etc/family-planning/env` : `FAMILY_PLANNING_SECURE_COOKIES=true`, puis `sudo systemctl restart family-planning`.
+5. Ufw : n'ouvre **rien** en entrée (le tunnel est une connexion sortante). Si tu avais ouvert 80/443, retire-les : `sudo ufw delete allow 80/tcp` et `sudo ufw delete allow 443/tcp`.
+6. Dans Cloudflare : *SSL/TLS → Full*, *Always Use HTTPS*, et une règle de **rate limiting** sur `/api/*` (*Security → WAF*), car l'application ne limite pas elle-même les tentatives de connexion. Vérifie sur le site de Cloudflare les limites actuelles de l'offre gratuite.
+7. Sur la Livebox : aucune règle NAT/PAT à créer.
+
+### 7.5 Checklist avant d'ouvrir
 - [ ] SSH par clé uniquement, port 22 non redirigé
 - [ ] `ufw` actif, 8080 fermé
 - [ ] `FAMILY_PLANNING_ADDR=127.0.0.1:8080` et `FAMILY_PLANNING_SECURE_COOKIES=true`
-- [ ] Mot de passe admin fort, différent de tout autre
+- [ ] Mot de passe admin long, unique, différent de tout autre
 - [ ] `unattended-upgrades` et `fail2ban` actifs
-- [ ] Sauvegarde automatique en place **et** une copie hors carte SD
-- [ ] Ni DMZ ni UPnP sur la box
+- [ ] Sauvegarde automatique **et** copie hors carte SD
+- [ ] Ni DMZ ni UPnP sur la box, administration à distance de la box désactivée
+- [ ] Test de ports depuis l'extérieur : seuls 80 et 443 (option A) ou rien (option B) répondent
+- [ ] Si possible, Pi isolé du reste du réseau (réseau invité, ou routeur dédié)
 
-### Réduire l'exposition
-Si l'application ne sert qu'aux soirées, tu peux n'exposer le service que pendant les périodes d'inscription (`sudo systemctl stop caddy` / `cloudflared`), ou n'y accéder que par **Tailscale** (VPN gratuit, aucun port ouvert, chaque bénévole installe l'app Tailscale), ce qui est la solution la plus fermée mais la moins pratique pour les bénévoles.
+### 7.6 Réduire l'exposition
+Si l'application ne sert qu'autour des soirées, tu peux l'éteindre le reste du temps (`sudo systemctl stop caddy` ou `sudo systemctl stop cloudflared`).
 
 ---
 
@@ -295,6 +343,6 @@ Si l'application ne sert qu'aux soirées, tu peux n'exposer le service que penda
 | Pas d'admin créé | Vérifie `ADMIN_EMAIL` / `ADMIN_PASSWORD` dans `/etc/family-planning/env` (créé seulement s'il n'y a aucun admin) |
 | `permission denied` sur la base | `sudo chown -R family-planning:family-planning /var/lib/family-planning` |
 | Impossible de se connecter en HTTPS-only | `SECURE_COOKIES=true` exige un accès réel en HTTPS (pas `http://IP:8080`) |
-| Certificat Caddy non délivré | Ports 80/443 bien redirigés ? `journalctl -u caddy -n 50` ; DNS pointe vers l'IP publique ? |
+| Certificat Caddy non délivré | Ports 80/443 bien redirigés ? CGNAT (voir 7.2) ? `journalctl -u caddy -n 50` ; `nslookup` du domaine = IP publique ? |
 | `update.sh` : empreinte invalide | Téléchargement corrompu ou Release incomplète ; ne rien installer, relancer plus tard |
 | Carte SD lente / erreurs I/O | Alimentation insuffisante ou carte usée : changer de carte et restaurer (§5) |
