@@ -1,0 +1,25 @@
+[Unit]
+Description=Family Planning - planning des bénévoles
+After=network.target
+
+[Service]
+Type=simple
+User=family-planning
+Group=family-planning
+WorkingDirectory=/var/lib/family-planning
+# Contient FAMILY_PLANNING_ADMIN_EMAIL / _ADMIN_PASSWORD / _SESSION_SECRET (chmod 600)
+EnvironmentFile=/etc/family-planning/env
+Environment=FAMILY_PLANNING_DB=/var/lib/family-planning/family-planning.db
+Environment=FAMILY_PLANNING_ADDR=:8080
+ExecStart=/opt/family-planning/family-planning
+Restart=on-failure
+RestartSec=3
+# Durcissement
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/family-planning /var/backups/family-planning
+
+[Install]
+WantedBy=multi-user.target
