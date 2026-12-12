@@ -2,6 +2,12 @@
 
 Planning des bénévoles d'un soundsystem. Un seul binaire Go statique (SQLite pur Go + frontend React embarqué), conçu pour un Raspberry Pi 3.
 
+## Build rapide (copier-coller, PowerShell, depuis la racine)
+```powershell
+cd frontend; npm ci; npm run build; cd ..; go build -o family-planning.exe ./cmd/family-planning; .\family-planning.exe
+```
+Copie d'abord `.env.exemple` en `.env` et renseigne l'email et le mot de passe admin. Ouvre ensuite http://localhost:8080.
+
 ## Développement
 ```bash
 cd frontend && npm ci && npm run build   # génère frontend/dist (embarqué via go:embed)
