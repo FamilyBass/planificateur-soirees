@@ -80,35 +80,122 @@ export default function EventPage() {
   )
 }
 
+const HOUR_PX = 96
+const HOUR_MS = 3600_000
+const COLORS = ['#e11d2e', '#2563eb', '#16a34a', '#d97706', '#9333ea', '#0891b2', '#db2777', '#65a30d']
+
+type Bar = { key: string; start: number; end: number; title: string; sub: string; color: string; mine: boolean; full?: boolean; lane: number }
+
+/** Répartit les barres sur des "voies" pour éviter les chevauchements visuels. */
+function assignLanes(bars: Omit<Bar, 'lane'>[]): { bars: Bar[]; lanes: number } {
+  const ends: number[] = []
+  const out = [...bars].sort((a, b) => a.start - b.start).map((b) => {
+    let lane = ends.findIndex((e) => e <= b.start)
+    if (lane === -1) { lane = ends.length; ends.push(0) }
+    ends[lane] = b.end
+    return { ...b, lane }
+  })
+  return { bars: out, lanes: Math.max(1, ends.length) }
+}
+
 function GlobalPlanning({ ev, meId }: { ev: EventDetail; meId?: number }) {
-  const rows = ev.posts
-    .flatMap((p) => p.shifts.map((s) => ({ post: p.name, s })))
-    .sort((a, b) => a.s.start_time.localeCompare(b.s.start_time) || a.post.localeCompare(b.post))
-  if (rows.length === 0) return <p className="muted">Aucun créneau défini pour cette soirée.</p>
+  const [mode, setMode] = useState<'post' | 'person'>('post')
+  const shifts = ev.posts.flatMap((p, pi) => p.shifts.map((s) => ({ p, pi, s })))
+  if (shifts.length === 0) return <p className="muted">Aucun créneau défini pour cette soirée.</p>
+
+  const t = (iso: string) => new Date(iso).getTime()
+  const min = Math.floor(Math.min(...shifts.map((x) => t(x.s.start_time))) / HOUR_MS) * HOUR_MS
+  const max = Math.ceil(Math.max(...shifts.map((x) => t(x.s.end_time))) / HOUR_MS) * HOUR_MS
+  const hours = Math.max(1, Math.round((max - min) / HOUR_MS))
+  const x = (ms: number) => ((ms - min) / HOUR_MS) * HOUR_PX
+  const width = hours * HOUR_PX
+
+  type Row = { key: string; label: string; color: string; bars: Bar[]; lanes: number }
+  let rows: Row[]
+  if (mode === 'post') {
+    rows = ev.posts.filter((p) => p.shifts.length > 0).map((p) => {
+      const color = COLORS[ev.posts.indexOf(p) % COLORS.length]
+      const { bars, lanes } = assignLanes(p.shifts.map((s) => ({
+        key: String(s.id), start: t(s.start_time), end: t(s.end_time), color,
+        title: `${s.volunteers.length}/${s.max_volunteers}`,
+        sub: s.volunteers.map((v) => v.pseudo).join(', ') || '—',
+        mine: s.volunteers.some((v) => v.user_id === meId),
+        full: s.volunteers.length >= s.max_volunteers,
+      })))
+      return { key: 'p' + p.id, label: p.name, color, bars, lanes }
+    })
+  } else {
+    const people = new Map<number, { pseudo: string; items: Omit<Bar, 'lane'>[] }>()
+    for (const { p, pi, s } of shifts) {
+      for (const v of s.volunteers) {
+        if (!people.has(v.user_id)) people.set(v.user_id, { pseudo: v.pseudo, items: [] })
+        people.get(v.user_id)!.items.push({
+          key: `${s.id}-${v.user_id}`, start: t(s.start_time), end: t(s.end_time),
+          color: COLORS[pi % COLORS.length], title: p.name, sub: fmtRange(s.start_time, s.end_time), mine: v.user_id === meId,
+        })
+      }
+    }
+    rows = [...people.entries()]
+      .sort((a, b) => a[1].pseudo.localeCompare(b[1].pseudo))
+      .map(([id, { pseudo, items }]) => {
+        const { bars, lanes } = assignLanes(items)
+        return { key: 'u' + id, label: pseudo, color: '', bars, lanes }
+      })
+  }
+  const laneH = mode === 'post' ? 52 : 40
+
+  const ticks = Array.from({ length: hours + 1 }, (_, i) => min + i * HOUR_MS)
+  const dayFmt = new Intl.DateTimeFormat('fr-FR', { weekday: 'short', day: 'numeric' })
+
   return (
-    <section className="card post">
-      {rows.map(({ post, s }) => {
-        const full = s.volunteers.length >= s.max_volunteers
-        return (
-          <div key={s.id} className="shift">
-            <div className="shift-info">
-              <div>
-                <strong>{fmtRange(s.start_time, s.end_time)}</strong> · {post}
-                <span className={'count' + (full ? ' full' : '')}>{s.volunteers.length}/{s.max_volunteers}</span>
-              </div>
-              {s.volunteers.length === 0 ? (
-                <span className="muted small">Personne pour l’instant</span>
-              ) : (
-                <div className="chips">
-                  {s.volunteers.map((v) => (
-                    <span key={v.user_id} className="chip" style={{ paddingRight: '0.7rem', fontWeight: v.user_id === meId ? 700 : undefined }}>{v.pseudo}</span>
-                  ))}
+    <section className="gantt-wrap">
+      <div className="gantt-toolbar">
+        <div className="seg">
+          <button className={mode === 'post' ? 'active' : ''} onClick={() => setMode('post')}>Par poste</button>
+          <button className={mode === 'person' ? 'active' : ''} onClick={() => setMode('person')}>Par bénévole</button>
+        </div>
+        <span className="muted small">Fais défiler horizontalement →</span>
+      </div>
+      <div className="gantt">
+        <div className="gantt-head">
+          <div className="gantt-label" />
+          <div className="gantt-track" style={{ width }}>
+            {ticks.map((tk, i) => {
+              const d = new Date(tk)
+              const first = i === 0 || d.getHours() === 0
+              return (
+                <div key={tk} className="gantt-tick" style={{ left: x(tk) }}>
+                  {first && <span className="gantt-day">{dayFmt.format(d)}</span>}
+                  {String(d.getHours()).padStart(2, '0')}h
                 </div>
-              )}
+              )
+            })}
+          </div>
+        </div>
+        {rows.length === 0 && <p className="muted small" style={{ padding: '1rem' }}>Aucun bénévole inscrit pour l’instant.</p>}
+        {rows.map((r) => (
+          <div key={r.key} className="gantt-row">
+            <div className="gantt-label" title={r.label}>
+              {r.color && <span className="dot" style={{ background: r.color }} />}
+              {r.label}
+            </div>
+            <div className="gantt-track" style={{ width, height: r.lanes * laneH + 8 }}>
+              {ticks.map((tk) => <div key={tk} className="gantt-grid" style={{ left: x(tk) }} />)}
+              {r.bars.map((b) => (
+                <div
+                  key={b.key}
+                  className={'gantt-bar' + (b.mine ? ' mine' : '') + (b.full ? ' full' : '')}
+                  style={{ left: x(b.start) + 1, width: x(b.end) - x(b.start) - 2, top: 4 + b.lane * laneH, height: laneH - 4, background: b.color }}
+                  title={`${b.title} · ${b.sub}`}
+                >
+                  <strong>{b.title}</strong>
+                  <span>{b.sub}</span>
+                </div>
+              ))}
             </div>
           </div>
-        )
-      })}
+        ))}
+      </div>
     </section>
   )
 }
