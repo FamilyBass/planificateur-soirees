@@ -39,6 +39,7 @@ export interface PostView {
   event_id: number
   name: string
   description: string
+  restricted: boolean
   shifts: ShiftView[]
 }
 
@@ -108,6 +109,12 @@ export const api = {
   event: (id: number) => request<EventDetail>('GET', `/events/${id}`),
   preferences: (eventId: number) => request<Preferences>('GET', `/events/${eventId}/preferences`),
   savePreferences: (eventId: number, p: Preferences) => request<Preferences>('PUT', `/events/${eventId}/preferences`, p),
+  userPreferences: (eventId: number, userId: number) =>
+    request<Preferences>('GET', `/admin/events/${eventId}/preferences/${userId}`),
+  saveUserPreferences: (eventId: number, userId: number, p: Preferences) =>
+    request<Preferences>('PUT', `/admin/events/${eventId}/preferences/${userId}`, p),
+  allPreferences: (eventId: number) => request<Record<string, Preferences>>('GET', `/admin/events/${eventId}/preferences`),
+  createVolunteer: (pseudo: string, phone: string) => request<User>('POST', '/admin/users', { pseudo, phone }),
   generate: (eventId: number, replace: boolean) => request<GenerateReport>('POST', `/events/${eventId}/generate`, { replace }),
   myAssignments: () => request<MyAssignment[]>('GET', '/me/assignments'),
   signup: (shiftId: number) => request<unknown>('POST', `/shifts/${shiftId}/signup`),
@@ -116,8 +123,10 @@ export const api = {
   createEvent: (e: Omit<EventItem, 'id'>) => request<EventItem>('POST', '/events', e),
   updateEvent: (id: number, e: Omit<EventItem, 'id'>) => request<EventItem>('PUT', `/events/${id}`, e),
   deleteEvent: (id: number) => request<void>('DELETE', `/events/${id}`),
-  createPost: (eventId: number, p: { name: string; description: string }) =>
+  createPost: (eventId: number, p: { name: string; description: string; restricted?: boolean }) =>
     request<unknown>('POST', `/events/${eventId}/posts`, p),
+  updatePost: (id: number, p: { name: string; description: string; restricted: boolean }) =>
+    request<unknown>('PUT', `/posts/${id}`, p),
   deletePost: (id: number) => request<void>('DELETE', `/posts/${id}`),
   createShift: (postId: number, s: { start_time: string; end_time: string; max_volunteers: number }) =>
     request<unknown>('POST', `/posts/${postId}/shifts`, s),

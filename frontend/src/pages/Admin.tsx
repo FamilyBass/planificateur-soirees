@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import {
   api, fmtDateTime, fmtRange, fmtTime, isoToLocal, localToISO,
-  type EventDetail, type EventItem, type GenerateReport, type PostView, type Role, type ShiftView, type User,
+  type EventDetail, type EventItem, type GenerateReport, type Preferences, type PostView, type Role, type ShiftView, type User,
 } from '../api'
 import { useAuth } from '../auth'
 import CalendarView from './CalendarView'
+import PreferencesForm from './PreferencesForm'
 import { SlotPicker, defaultSlot, slotFromISO, slotToISO, type Slot } from '../slots'
 
 type Tab = 'events' | 'pending' | 'users'
@@ -180,15 +181,17 @@ function EventEditor({ id, onBack }: { id: number; onBack: () => void }) {
   const [error, setError] = useState('')
   const [info, setInfo] = useState('')
   const [postName, setPostName] = useState('')
+  const [postRestricted, setPostRestricted] = useState(false)
   const [editingShift, setEditingShift] = useState<number | null>(null)
   const [view, setView] = useState<'volunteer' | 'post' | 'calendar'>('volunteer')
   const [addingFor, setAddingFor] = useState<number | null>(null)
 
   const load = useCallback(() => api.event(id).then(setEv).catch((e) => setError(errMsg(e))), [id])
+  const loadUsers = useCallback(() => api.users('active').then(setUsers).catch(() => undefined), [])
   useEffect(() => {
     load()
-    api.users('active').then(setUsers).catch(() => undefined)
-  }, [load])
+    loadUsers()
+  }, [load, loadUsers])
 
   const run = async (fn: () => Promise<unknown>, ok = '') => {
     setError('')
@@ -229,11 +232,15 @@ function EventEditor({ id, onBack }: { id: number; onBack: () => void }) {
       {error && <p className="alert error">{error}</p>}
       {info && <p className="alert ok">{info}</p>}
 
-      <form className="row" onSubmit={(e) => { e.preventDefault(); run(async () => { await api.createPost(ev.id, { name: postName, description: '' }); setPostName('') }) }}>
+      <form className="row" onSubmit={(e) => { e.preventDefault(); run(async () => { await api.createPost(ev.id, { name: postName, description: '', restricted: postRestricted }); setPostName(''); setPostRestricted(false) }) }}>
         <input required placeholder="Nouveau poste (Bar, Caisse, Accueil…)" value={postName} onChange={(e) => setPostName(e.target.value)} list="post-suggestions" />
         <datalist id="post-suggestions">
           {['Bar', 'Caisse', 'Accueil', 'Montage', 'Démontage', 'Régie/Son', 'Sécurité'].map((n) => <option key={n} value={n} />)}
         </datalist>
+        <label className="check" title="Seuls les bénévoles qui cochent ce poste y sont affectés automatiquement">
+          <input type="checkbox" checked={postRestricted} onChange={(e) => setPostRestricted(e.target.checked)} />
+          Sur sélection uniquement
+        </label>
         <button className="btn primary">Ajouter</button>
       </form>
 
@@ -246,6 +253,8 @@ function EventEditor({ id, onBack }: { id: number; onBack: () => void }) {
             <p className="muted small">Le créneau est créé automatiquement s’il n’existe pas encore sur ce poste.</p>
             <AssignForm users={assignable} posts={ev.posts} defaultSlot={slot0} submitLabel="Affecter" onSubmit={assign} />
           </section>
+
+          <VolunteerPrefs ev={ev} volunteers={assignable} reloadUsers={loadUsers} run={run} />
 
           <AutoPlan ev={ev} run={run} />
 
@@ -296,6 +305,11 @@ function EventEditor({ id, onBack }: { id: number; onBack: () => void }) {
         <section key={p.id} className="card post">
           <div className="row between">
             <h3>{p.name}</h3>
+            <label className="check small" title="Seuls les bénévoles qui cochent ce poste y sont affectés automatiquement">
+              <input type="checkbox" checked={p.restricted}
+                onChange={(e) => run(() => api.updatePost(p.id, { name: p.name, description: p.description, restricted: e.target.checked }))} />
+              Sur sélection uniquement
+            </label>
             <button className="btn danger small" onClick={() => confirm(`Supprimer le poste « ${p.name} » ?`) && run(() => api.deletePost(p.id))}>Supprimer le poste</button>
           </div>
           {p.shifts.map((s) => editingShift === s.id ? (
@@ -340,6 +354,75 @@ function EventEditor({ id, onBack }: { id: number; onBack: () => void }) {
   )
 }
 
+/** Préférences de chaque bénévole, modifiables par l'admin (pour ceux qui n'utilisent pas l'application). */
+function VolunteerPrefs({ ev, volunteers, reloadUsers, run }: {
+  ev: EventDetail
+  volunteers: User[]
+  reloadUsers: () => void
+  run: (fn: () => Promise<unknown>, ok?: string) => Promise<void>
+}) {
+  const [open, setOpen] = useState(false)
+  const [prefs, setPrefs] = useState<Record<string, Preferences>>({})
+  const [editing, setEditing] = useState<number | null>(null)
+  const [pseudo, setPseudo] = useState('')
+  const [phone, setPhone] = useState('')
+
+  const loadPrefs = useCallback(() => api.allPreferences(ev.id).then(setPrefs).catch(() => undefined), [ev.id])
+  useEffect(() => { if (open) loadPrefs() }, [open, loadPrefs])
+
+  const postName = (id: number) => ev.posts.find((p) => p.id === id)?.name ?? '?'
+  const sorted = [...volunteers].sort((a, b) => a.pseudo.localeCompare(b.pseudo))
+  const filled = sorted.filter((u) => prefs[String(u.id)] && (prefs[String(u.id)].post_ids.length > 0 || prefs[String(u.id)].unavailabilities.length > 0)).length
+
+  return (
+    <section className="card">
+      <div className="row between">
+        <h3>Préférences des bénévoles</h3>
+        <button className="btn small" onClick={() => setOpen(!open)}>{open ? 'Fermer' : 'Voir / modifier'}</button>
+      </div>
+      <p className="muted small">
+        Saisis à leur place les postes et indisponibilités de ceux qui n’utilisent pas l’application.
+        Un bénévole sans poste coché peut tenir tous les postes, sauf ceux « sur sélection ».
+      </p>
+      {open && (
+        <>
+          <p className="muted small">{filled}/{sorted.length} bénévole{sorted.length > 1 ? 's' : ''} avec des préférences saisies.</p>
+          <ul className="list">
+            {sorted.map((u) => {
+              const pr = prefs[String(u.id)]
+              const noLogin = u.email.endsWith('@sans-compte.invalid')
+              return (
+                <li key={u.id} className="card">
+                  <div className="row between wrap">
+                    <div>
+                      <strong>{u.pseudo}</strong>{noLogin && <span className="badge">sans compte</span>}
+                      <div className="muted small">
+                        {pr && pr.post_ids.length > 0 ? `Postes : ${pr.post_ids.map(postName).join(', ')}` : 'Tous les postes'}
+                        {pr && pr.unavailabilities.length > 0 && ` · ${pr.unavailabilities.length} indisponibilité${pr.unavailabilities.length > 1 ? 's' : ''}`}
+                      </div>
+                    </div>
+                    <button className="btn small" onClick={() => setEditing(editing === u.id ? null : u.id)}>{editing === u.id ? 'Fermer' : 'Modifier'}</button>
+                  </div>
+                  {editing === u.id && <PreferencesForm ev={ev} forUser={u} onSaved={loadPrefs} />}
+                </li>
+              )
+            })}
+          </ul>
+          <form className="row wrap" onSubmit={(e) => {
+            e.preventDefault()
+            run(async () => { await api.createVolunteer(pseudo.trim(), phone.trim()); setPseudo(''); setPhone(''); reloadUsers() },
+              'Bénévole ajouté (sans compte de connexion).')
+          }}>
+            <input required placeholder="Nouveau bénévole sans compte (pseudo)" value={pseudo} onChange={(e) => setPseudo(e.target.value)} />
+            <input placeholder="Téléphone (facultatif)" value={phone} onChange={(e) => setPhone(e.target.value)} />
+            <button className="btn">+ Ajouter</button>
+          </form>
+        </>
+      )}
+    </section>
+  )
+}
+
 /** Génération automatique du planning à partir des préférences des bénévoles. */
 function AutoPlan({ ev, run }: { ev: EventDetail; run: (fn: () => Promise<unknown>, ok?: string) => Promise<void> }) {
   const [replace, setReplace] = useState(false)
@@ -366,7 +449,7 @@ function AutoPlan({ ev, run }: { ev: EventDetail; run: (fn: () => Promise<unknow
     <section className="card">
       <h3>Générer le planning automatiquement</h3>
       <p className="muted small">
-        Remplit les créneaux avec les bénévoles actifs en respectant leurs indisponibilités et leurs postes souhaités,
+        Remplit les créneaux avec les bénévoles actifs en respectant leurs indisponibilités et leurs postes (les postes « sur sélection » ne vont qu’à ceux qui les ont cochés),
         sans chevauchement, en répartissant les heures équitablement. Tu peux ensuite tout modifier à la main.
       </p>
       <label className="check">
@@ -477,7 +560,7 @@ function UsersAdmin() {
       <ul className="list">
         {list.map((u) => (
           <li key={u.id} className="card row between wrap">
-            <div><strong>{u.pseudo}</strong>{u.id === me?.id && <span className="badge">moi</span>}<div className="muted small">{u.email}</div></div>
+            <div><strong>{u.pseudo}</strong>{u.id === me?.id && <span className="badge">moi</span>}<div className="muted small">{u.email.endsWith('@sans-compte.invalid') ? 'Sans compte de connexion' : u.email}</div></div>
             <div className="row">
               <select value={u.role} onChange={(e) => act(() => api.setRole(u.id, e.target.value as Role))}>
                 <option value="viewer">Lecteur</option>
