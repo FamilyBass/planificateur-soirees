@@ -172,3 +172,10 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); outline
 .gantt-bar span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: 0.95; }
 .gantt-bar.mine { outline: 2px solid #fff; z-index: 2; }
 .gantt-bar.full { filter: saturate(0.6) brightness(0.85); }
+
+/* Saisie de créneaux (admin) */
+.slot-picker { display: grid; gap: 0.25rem; }
+.slot-picker .row { margin: 0.25rem 0; }
+label.inline.short { min-width: 110px; flex: 0 1 140px; }
+.assign-form { margin-top: 0.5rem; }
+.card > .seg, .gantt-toolbar .seg { width: 100%; }

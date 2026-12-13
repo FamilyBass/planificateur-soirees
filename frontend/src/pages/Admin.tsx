@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import {
-  api, fmtDateTime, fmtRange, isoToLocal, localToISO,
-  type EventDetail, type EventItem, type Role, type User,
+  api, fmtDateTime, fmtRange, fmtTime, isoToLocal, localToISO,
+  type EventDetail, type EventItem, type PostView, type Role, type ShiftView, type User,
 } from '../api'
 import { useAuth } from '../auth'
 
@@ -104,13 +104,133 @@ function EventForm({ event, onSaved }: { event?: EventItem; onSaved: (e: EventIt
   )
 }
 
+/* ----- Saisie de créneau : date + heures séparées, durées rapides ----- */
+
+interface Slot { date: string; start: string; end: string }
+
+const pad = (n: number) => String(n).padStart(2, '0')
+const addMinutes = (hhmm: string, min: number) => {
+  const [h, m] = hhmm.split(':').map(Number)
+  const t = (((h * 60 + m + min) % 1440) + 1440) % 1440
+  return `${pad(Math.floor(t / 60))}:${pad(t % 60)}`
+}
+const minutesOf = (hhmm: string) => { const [h, m] = hhmm.split(':').map(Number); return h * 60 + m }
+
+/** Slot (heure locale) -> ISO UTC ; si la fin <= début, elle tombe le lendemain. */
+function slotToISO(s: Slot) {
+  const st = new Date(`${s.date}T${s.start}`)
+  const en = new Date(`${s.date}T${s.end}`)
+  if (en <= st) en.setDate(en.getDate() + 1)
+  return { start_time: st.toISOString(), end_time: en.toISOString() }
+}
+function slotFromISO(start: string, end: string): Slot {
+  const a = isoToLocal(start)
+  return { date: a.slice(0, 10), start: a.slice(11, 16), end: isoToLocal(end).slice(11, 16) }
+}
+function defaultSlot(eventStart: string): Slot {
+  const s = slotFromISO(eventStart, eventStart)
+  return { ...s, end: addMinutes(s.start, 60) }
+}
+
+const DURATIONS: [string, number][] = [['30 min', 30], ['1 h', 60], ['2 h', 120], ['3 h', 180]]
+
+function SlotPicker({ value, onChange }: { value: Slot; onChange: (s: Slot) => void }) {
+  const dur = (minutesOf(value.end) - minutesOf(value.start) + 1440) % 1440 || 1440
+  return (
+    <div className="slot-picker">
+      <div className="row wrap">
+        <label className="inline">Jour<input required type="date" value={value.date} onChange={(e) => onChange({ ...value, date: e.target.value })} /></label>
+        <label className="inline short">De<input required type="time" step={300} value={value.start} onChange={(e) => onChange({ ...value, start: e.target.value })} /></label>
+        <label className="inline short">À<input required type="time" step={300} value={value.end} onChange={(e) => onChange({ ...value, end: e.target.value })} /></label>
+      </div>
+      <div className="row wrap">
+        <span className="muted small">Durée :</span>
+        {DURATIONS.map(([label, m]) => (
+          <button key={m} type="button" className={'btn small' + (dur === m ? ' primary' : ' ghost')} onClick={() => onChange({ ...value, end: addMinutes(value.start, m) })}>{label}</button>
+        ))}
+        {minutesOf(value.end) <= minutesOf(value.start) && <span className="muted small">(finit le lendemain)</span>}
+      </div>
+    </div>
+  )
+}
+
+/** Affecte un bénévole : réutilise le créneau identique du poste, sinon le crée. */
+async function assignToSlot(userId: number, post: PostView, slot: Slot) {
+  const { start_time, end_time } = slotToISO(slot)
+  const t0 = new Date(start_time).getTime()
+  const t1 = new Date(end_time).getTime()
+  const existing = post.shifts.find((s) => new Date(s.start_time).getTime() === t0 && new Date(s.end_time).getTime() === t1)
+  if (existing) {
+    if (existing.volunteers.some((v) => v.user_id === userId)) throw new Error('Ce bénévole est déjà affecté à ce créneau')
+    const grow = existing.volunteers.length >= existing.max_volunteers
+    if (grow) await api.updateShift(existing.id, { start_time, end_time, max_volunteers: existing.max_volunteers + 1 })
+    try {
+      await api.adminAssign(existing.id, userId)
+    } catch (e) {
+      if (grow) await api.updateShift(existing.id, { start_time, end_time, max_volunteers: existing.max_volunteers }).catch(() => undefined)
+      throw e
+    }
+    return
+  }
+  const sh = (await api.createShift(post.id, { start_time, end_time, max_volunteers: 1 })) as { id: number }
+  try {
+    await api.adminAssign(sh.id, userId)
+  } catch (e) {
+    await api.deleteShift(sh.id).catch(() => undefined)
+    throw e
+  }
+}
+
+function AssignForm({ users, posts, fixedUserId, defaultSlot: ds, submitLabel, onCancel, onSubmit }: {
+  users: User[]
+  posts: PostView[]
+  fixedUserId?: number
+  defaultSlot: Slot
+  submitLabel: string
+  onCancel?: () => void
+  onSubmit: (userId: number, post: PostView, slot: Slot) => void
+}) {
+  const [userId, setUserId] = useState<number>(fixedUserId ?? 0)
+  const [postId, setPostId] = useState<number>(posts[0]?.id ?? 0)
+  const [slot, setSlot] = useState<Slot>(ds)
+  const post = posts.find((p) => p.id === postId) ?? posts[0]
+  return (
+    <form className="form assign-form" onSubmit={(e) => {
+      e.preventDefault()
+      if (post && (fixedUserId ?? userId)) onSubmit(fixedUserId ?? userId, post, slot)
+    }}>
+      {fixedUserId === undefined && (
+        <label>Bénévole
+          <select required value={userId || ''} onChange={(e) => setUserId(Number(e.target.value))}>
+            <option value="">Choisir…</option>
+            {users.map((u) => <option key={u.id} value={u.id}>{u.pseudo}</option>)}
+          </select>
+        </label>
+      )}
+      <label>Poste
+        <select required value={post?.id ?? ''} onChange={(e) => setPostId(Number(e.target.value))}>
+          {posts.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </select>
+      </label>
+      <SlotPicker value={slot} onChange={setSlot} />
+      <div className="row">
+        <button className="btn primary">{submitLabel}</button>
+        {onCancel && <button type="button" className="btn ghost" onClick={onCancel}>Annuler</button>}
+      </div>
+    </form>
+  )
+}
+
 function EventEditor({ id, onBack }: { id: number; onBack: () => void }) {
   const [ev, setEv] = useState<EventDetail | null>(null)
   const [users, setUsers] = useState<User[]>([])
   const [editing, setEditing] = useState(false)
   const [error, setError] = useState('')
+  const [info, setInfo] = useState('')
   const [postName, setPostName] = useState('')
   const [editingShift, setEditingShift] = useState<number | null>(null)
+  const [view, setView] = useState<'volunteer' | 'post'>('volunteer')
+  const [addingFor, setAddingFor] = useState<number | null>(null)
 
   const load = useCallback(() => api.event(id).then(setEv).catch((e) => setError(errMsg(e))), [id])
   useEffect(() => {
@@ -118,13 +238,28 @@ function EventEditor({ id, onBack }: { id: number; onBack: () => void }) {
     api.users('active').then(setUsers).catch(() => undefined)
   }, [load])
 
-  const run = async (fn: () => Promise<unknown>) => {
+  const run = async (fn: () => Promise<unknown>, ok = '') => {
     setError('')
-    try { await fn(); await load() } catch (e) { setError(errMsg(e)) }
+    setInfo('')
+    try { await fn(); await load(); setInfo(ok) } catch (e) { setError(errMsg(e)) }
   }
 
   if (!ev) return error ? <p className="alert error">{error}</p> : <p className="muted">Chargement…</p>
   const assignable = users.filter((u) => u.role !== 'viewer')
+  const slot0 = defaultSlot(ev.date_start)
+
+  const assign = (uid: number, post: PostView, slot: Slot) =>
+    run(async () => { await assignToSlot(uid, post, slot); setAddingFor(null) },
+      `Affecté : ${assignable.find((u) => u.id === uid)?.pseudo ?? ''} · ${post.name}`)
+
+  // créneaux par bénévole
+  const byUser = new Map<number, { shift: ShiftView; post: PostView }[]>()
+  for (const p of ev.posts) for (const s of p.shifts) for (const v of s.volunteers) {
+    byUser.set(v.user_id, [...(byUser.get(v.user_id) ?? []), { shift: s, post: p }])
+  }
+  for (const l of byUser.values()) l.sort((a, b) => a.shift.start_time.localeCompare(b.shift.start_time))
+  const sortedUsers = [...assignable].sort((a, b) =>
+    (byUser.has(a.id) ? 1 : 0) - (byUser.has(b.id) ? 1 : 0) || a.pseudo.localeCompare(b.pseudo))
 
   return (
     <>
@@ -140,6 +275,7 @@ function EventEditor({ id, onBack }: { id: number; onBack: () => void }) {
       </div>
       {editing && <EventForm event={ev} onSaved={() => { setEditing(false); load() }} />}
       {error && <p className="alert error">{error}</p>}
+      {info && <p className="alert ok">{info}</p>}
 
       <form className="row" onSubmit={(e) => { e.preventDefault(); run(async () => { await api.createPost(ev.id, { name: postName, description: '' }); setPostName('') }) }}>
         <input required placeholder="Nouveau poste (Bar, Caisse, Accueil…)" value={postName} onChange={(e) => setPostName(e.target.value)} list="post-suggestions" />
@@ -149,7 +285,57 @@ function EventEditor({ id, onBack }: { id: number; onBack: () => void }) {
         <button className="btn primary">Ajouter</button>
       </form>
 
-      {ev.posts.map((p) => (
+      {ev.posts.length === 0 ? (
+        <p className="alert info">Commence par créer au moins un poste (Bar, Caisse…).</p>
+      ) : (
+        <>
+          <section className="card">
+            <h3>Affecter rapidement</h3>
+            <p className="muted small">Le créneau est créé automatiquement s’il n’existe pas encore sur ce poste.</p>
+            <AssignForm users={assignable} posts={ev.posts} defaultSlot={slot0} submitLabel="Affecter" onSubmit={assign} />
+          </section>
+
+          <div className="gantt-toolbar">
+            <div className="seg" role="tablist">
+              <button className={view === 'volunteer' ? 'active' : ''} onClick={() => setView('volunteer')}>Par bénévole</button>
+              <button className={view === 'post' ? 'active' : ''} onClick={() => setView('post')}>Par poste</button>
+            </div>
+          </div>
+        </>
+      )}
+
+      {view === 'volunteer' && ev.posts.length > 0 && (
+        <>
+          {assignable.length === 0 && <p className="muted">Aucun bénévole actif à affecter.</p>}
+          {sortedUsers.map((u) => {
+            const list = byUser.get(u.id) ?? []
+            return (
+              <section key={u.id} className="card post">
+                <div className="row between">
+                  <h3>{u.pseudo} <span className="count">{list.length}</span></h3>
+                  <button className="btn small" onClick={() => setAddingFor(addingFor === u.id ? null : u.id)}>{addingFor === u.id ? 'Fermer' : '+ Créneau'}</button>
+                </div>
+                {list.length === 0 && addingFor !== u.id && <p className="muted small">Aucun créneau pour cette soirée.</p>}
+                {list.map(({ shift, post }) => (
+                  <div key={`${shift.id}`} className="shift">
+                    <div className="shift-info">
+                      <strong>{post.name}</strong>
+                      <span className="muted small">{fmtDateTime(shift.start_time)} → {fmtRange(shift.start_time, shift.end_time)}</span>
+                    </div>
+                    <button className="btn danger small" onClick={() => run(() => api.adminUnassign(shift.id, u.id))}>Retirer</button>
+                  </div>
+                ))}
+                {addingFor === u.id && (
+                  <AssignForm users={assignable} posts={ev.posts} fixedUserId={u.id} defaultSlot={slot0}
+                    submitLabel="Affecter" onCancel={() => setAddingFor(null)} onSubmit={assign} />
+                )}
+              </section>
+            )
+          })}
+        </>
+      )}
+
+      {view === 'post' && ev.posts.map((p) => (
         <section key={p.id} className="card post">
           <div className="row between">
             <h3>{p.name}</h3>
@@ -167,7 +353,7 @@ function EventEditor({ id, onBack }: { id: number; onBack: () => void }) {
           ) : (
             <div key={s.id} className="shift">
               <div className="shift-info">
-                <strong>{fmtRange(s.start_time, s.end_time)}</strong> <span className="count">{s.volunteers.length}/{s.max_volunteers}</span>
+                <div><strong>{fmtDateTime(s.start_time)} → {fmtTime(s.end_time)}</strong> <span className="count">{s.volunteers.length}/{s.max_volunteers}</span></div>
                 <div className="chips">
                   {s.volunteers.map((v) => (
                     <span key={v.user_id} className="chip">{v.pseudo}
@@ -180,34 +366,40 @@ function EventEditor({ id, onBack }: { id: number; onBack: () => void }) {
                   {assignable.filter((u) => !s.volunteers.some((v) => v.user_id === u.id)).map((u) => <option key={u.id} value={u.id}>{u.pseudo}</option>)}
                 </select>
               </div>
-              <button className="btn small" onClick={() => setEditingShift(s.id)}>Modifier</button>
-              <button className="btn danger small" onClick={() => confirm('Supprimer ce créneau ?') && run(() => api.deleteShift(s.id))}>Supprimer</button>
+              <div className="row wrap">
+                <button className="btn small" onClick={() => setEditingShift(s.id)}>Modifier</button>
+                <button className="btn small ghost" title="Crée un créneau de même durée juste après" onClick={() => {
+                  const len = new Date(s.end_time).getTime() - new Date(s.start_time).getTime()
+                  run(() => api.createShift(p.id, { start_time: s.end_time, end_time: new Date(new Date(s.end_time).getTime() + len).toISOString(), max_volunteers: s.max_volunteers }))
+                }}>Dupliquer à la suite</button>
+                <button className="btn danger small" onClick={() => confirm('Supprimer ce créneau ?') && run(() => api.deleteShift(s.id))}>Supprimer</button>
+              </div>
             </div>
           ))}
-          <ShiftForm defaultStart={ev.date_start} onAdd={(s) => run(() => api.createShift(p.id, s))} />
+          <ShiftForm defaultSlot={slot0} onAdd={(s) => run(() => api.createShift(p.id, s))} />
         </section>
       ))}
     </>
   )
 }
 
-function ShiftForm({ defaultStart, initial, submitLabel = '+ Créneau', onCancel, onAdd }: {
-  defaultStart?: string
+function ShiftForm({ defaultSlot: ds, initial, submitLabel = '+ Créneau', onCancel, onAdd }: {
+  defaultSlot?: Slot
   initial?: { start_time: string; end_time: string; max_volunteers: number }
   submitLabel?: string
   onCancel?: () => void
   onAdd: (s: { start_time: string; end_time: string; max_volunteers: number }) => void
 }) {
-  const [start, setStart] = useState(isoToLocal(initial?.start_time ?? defaultStart ?? ''))
-  const [end, setEnd] = useState(initial ? isoToLocal(initial.end_time) : '')
+  const [slot, setSlot] = useState<Slot>(initial ? slotFromISO(initial.start_time, initial.end_time) : ds!)
   const [max, setMax] = useState(initial?.max_volunteers ?? 2)
   return (
-    <form className="row wrap" onSubmit={(e) => { e.preventDefault(); onAdd({ start_time: localToISO(start), end_time: localToISO(end), max_volunteers: max }) }}>
-      <label className="inline">Début<input required type="datetime-local" value={start} onChange={(e) => setStart(e.target.value)} /></label>
-      <label className="inline">Fin<input required type="datetime-local" value={end} onChange={(e) => setEnd(e.target.value)} /></label>
-      <label className="inline">Places<input required type="number" min={1} value={max} onChange={(e) => setMax(Number(e.target.value))} /></label>
-      <button className="btn">{submitLabel}</button>
-      {onCancel && <button type="button" className="btn ghost" onClick={onCancel}>Annuler</button>}
+    <form className="form" onSubmit={(e) => { e.preventDefault(); onAdd({ ...slotToISO(slot), max_volunteers: max }) }}>
+      <SlotPicker value={slot} onChange={setSlot} />
+      <div className="row wrap">
+        <label className="inline short">Places<input required type="number" min={1} value={max} onChange={(e) => setMax(Number(e.target.value))} /></label>
+        <button className="btn">{submitLabel}</button>
+        {onCancel && <button type="button" className="btn ghost" onClick={onCancel}>Annuler</button>}
+      </div>
     </form>
   )
 }
