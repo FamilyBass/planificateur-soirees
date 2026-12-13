@@ -11,3 +11,4 @@ frontend/dist/*
 /family-planning.exe
 .env
 temp.txt
+*.tsbuildinfo
