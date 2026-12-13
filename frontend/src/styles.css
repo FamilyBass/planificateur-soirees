@@ -13,11 +13,13 @@
 
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
+img { max-width: 100%; }
 body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
   font: 16px/1.5 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  overflow-x: hidden; overflow-wrap: anywhere;
 }
 h1 { font-size: 1.6rem; margin: 0.8rem 0 0.4rem; text-transform: uppercase; letter-spacing: 0.04em; }
 h2 { font-size: 1.2rem; margin: 0.4rem 0; }
@@ -33,9 +35,9 @@ a { color: var(--accent-hover); }
   padding: 0.5rem 1rem; background: #000; border-bottom: 2px solid var(--accent);
 }
 .header-logo { height: 44px; width: 44px; border-radius: 50%; }
-.nav { display: flex; gap: 0.25rem; flex: 1; }
+.nav { display: flex; gap: 0.25rem; flex: 1; min-width: 0; overflow-x: auto; }
 .nav a {
-  color: var(--text); text-decoration: none; padding: 0.6rem 0.8rem; border-radius: 8px;
+  white-space: nowrap; color: var(--text); text-decoration: none; padding: 0.6rem 0.8rem; border-radius: 8px;
   min-height: 44px; display: inline-flex; align-items: center; font-weight: 600;
 }
 .nav a.active { background: var(--accent); }
@@ -96,6 +98,9 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); outline
   padding: 0.75rem 0; border-top: 1px solid var(--border);
 }
 .shift.mine { border-left: 4px solid var(--accent); padding-left: 0.75rem; }
+.card.shift { padding: 1rem; border-top: 1px solid var(--border); }
+.card.shift.mine { padding-left: 0.75rem; border-top: 1px solid var(--border); }
+.card .shift:first-of-type { border-top: 0; }
 .shift-info { flex: 1; min-width: 0; display: grid; gap: 0.25rem; }
 .count { margin-left: 0.5rem; padding: 0 0.5rem; border-radius: 999px; background: var(--surface-2); font-size: 0.85rem; }
 .count.full { background: var(--accent); }
@@ -121,9 +126,29 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); outline
 .login .form { text-align: left; margin-top: 1.5rem; }
 
 @media (max-width: 520px) {
+  .header { padding: 0.5rem 0.75rem; padding-left: max(0.75rem, env(safe-area-inset-left)); padding-right: max(0.75rem, env(safe-area-inset-right)); gap: 0.4rem 0.75rem; }
+  .header-logo { height: 36px; width: 36px; }
+  .header-user { margin-left: auto; }
+  .header-user .muted { display: none; }
+  .nav { order: 3; flex: 1 0 100%; }
+  .nav a { padding: 0.5rem 0.7rem; flex: 1; justify-content: center; }
+  .container { padding: 0.5rem 0.75rem 3rem; padding-left: max(0.75rem, env(safe-area-inset-left)); padding-right: max(0.75rem, env(safe-area-inset-right)); }
+  h1 { font-size: 1.35rem; }
+  .card { padding: 0.9rem; }
   .shift { flex-direction: column; align-items: stretch; }
   .shift .btn { width: 100%; }
-  .header-user .muted { display: none; }
+  .shift .row { flex-wrap: wrap; }
+  .shift .row .btn { flex: 1 1 auto; width: auto; }
+  .row.between, .card.row { flex-wrap: wrap; }
+  .card.row > .row { width: 100%; }
+  .row.wrap > * { min-width: 0; }
+  label.inline { min-width: 100%; }
+  .tabs button { padding: 0.7rem 0.75rem; white-space: nowrap; }
+  .login { padding: 1.5rem 1rem; }
+  .login-logo { width: 140px; height: 140px; }
+  .gantt-toolbar { flex-direction: column; align-items: stretch; }
+  .seg { display: flex; }
+  .seg button { flex: 1; }
 }
 
 /* Planning global (diagramme de Gantt) */
