@@ -146,3 +146,60 @@ func TestRestrictedPostNeedsExplicitChoice(t *testing.T) {
 		t.Errorf("une place doit rester vide : %+v", r.Unfilled)
 	}
 }
+
+func TestSliceEvenBlocks(t *testing.T) {
+	w := rng(0, 6)
+	got := Slice(w, nil, 2*time.Hour)
+	if len(got) != 3 || got[0] != rng(0, 2) || got[1] != rng(2, 4) || got[2] != rng(4, 6) {
+		t.Fatalf("3 blocs de 2h attendus : %v", got)
+	}
+	got = Slice(rng(0, 5), nil, 2*time.Hour)
+	if len(got) != 3 {
+		t.Fatalf("5h / 2h max = 3 blocs : %v", got)
+	}
+	for _, b := range got {
+		if d := b.End.Sub(b.Start); d != 100*time.Minute && d != 105*time.Minute && d != 95*time.Minute {
+			t.Errorf("bloc inégal : %v", d)
+		}
+	}
+	if got[0].Start != rng(0, 5).Start || got[2].End != rng(0, 5).End || got[0].End != got[1].Start || got[1].End != got[2].Start {
+		t.Errorf("blocs non jointifs : %v", got)
+	}
+	if one := Slice(w, nil, 0); len(one) != 1 || one[0] != w {
+		t.Errorf("sans limite : un seul bloc attendu, obtenu %v", one)
+	}
+}
+
+func TestSliceSkipsCoveredParts(t *testing.T) {
+	got := Slice(rng(0, 6), []Range{rng(0, 2), rng(3, 4)}, 2*time.Hour)
+	// trous : 2-3 (1h) et 4-6 (2h)
+	if len(got) != 2 || got[0] != rng(2, 3) || got[1] != rng(4, 6) {
+		t.Fatalf("trous mal comblés : %v", got)
+	}
+	if len(Slice(rng(0, 6), []Range{rng(0, 6)}, 2*time.Hour)) != 0 {
+		t.Errorf("plage entièrement couverte : rien à créer")
+	}
+	if len(Slice(rng(0, 2), []Range{{base.Add(5 * time.Minute), base.Add(2 * time.Hour)}}, time.Hour)) != 0 {
+		t.Errorf("un trou de 5 min ne doit pas devenir un créneau")
+	}
+}
+
+func TestNoBackToBackOnSamePost(t *testing.T) {
+	in := Input{
+		Shifts: []Shift{
+			{ID: 1, PostID: 10, NoBackToBack: true, Range: rng(0, 2), Capacity: 1},
+			{ID: 2, PostID: 10, NoBackToBack: true, Range: rng(2, 4), Capacity: 1},
+		},
+		Volunteers: []Volunteer{{ID: 1}, {ID: 2}},
+	}
+	got := byShift(Generate(in))
+	if len(got[1]) != 1 || len(got[2]) != 1 || got[1][0] == got[2][0] {
+		t.Fatalf("deux personnes différentes attendues : %v", got)
+	}
+	// Avec une seule personne, le second créneau reste vide plutôt que d'enchaîner.
+	in.Volunteers = in.Volunteers[:1]
+	r := Generate(in)
+	if len(r.Pairs) != 1 || len(r.Unfilled) != 1 {
+		t.Errorf("un seul bénévole : un créneau doit rester vide, obtenu %+v", r)
+	}
+}

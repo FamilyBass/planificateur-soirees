@@ -483,6 +483,42 @@ type postIn struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	Restricted  bool   `json:"restricted"`
+	// Réglages de génération automatique.
+	Staff           int    `json:"staff"`
+	MaxShiftMinutes int    `json:"max_shift_minutes"`
+	CoverStart      string `json:"cover_start"`
+	CoverEnd        string `json:"cover_end"`
+}
+
+// toPost valide l'entrée et construit le poste (les dates de couverture sont normalisées).
+func (in postIn) toPost() (*models.Post, string) {
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		return nil, "nom requis"
+	}
+	if in.Staff < 0 || in.Staff > 50 {
+		return nil, "nombre de personnes invalide (0 à 50)"
+	}
+	if in.MaxShiftMinutes != 0 && (in.MaxShiftMinutes < 15 || in.MaxShiftMinutes > 24*60) {
+		return nil, "durée maximale invalide (15 min à 24 h, ou 0 pour aucune limite)"
+	}
+	p := &models.Post{Name: name, Description: in.Description, Restricted: in.Restricted,
+		Staff: in.Staff, MaxShiftMinutes: in.MaxShiftMinutes}
+	if in.CoverStart != "" || in.CoverEnd != "" {
+		cs, err := models.NormalizeTime(in.CoverStart)
+		if err != nil {
+			return nil, err.Error()
+		}
+		ce, err := models.NormalizeTime(in.CoverEnd)
+		if err != nil {
+			return nil, err.Error()
+		}
+		if ce <= cs {
+			return nil, "la fin de la plage à couvrir doit être après son début"
+		}
+		p.CoverStart, p.CoverEnd = cs, ce
+	}
+	return p, ""
 }
 
 func (a *API) createPost(w http.ResponseWriter, r *http.Request) {
@@ -494,15 +530,16 @@ func (a *API) createPost(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	if strings.TrimSpace(in.Name) == "" {
-		writeErr(w, http.StatusBadRequest, "nom requis")
+	p, msg := in.toPost()
+	if p == nil {
+		writeErr(w, http.StatusBadRequest, msg)
 		return
 	}
 	if _, err := a.Store.EventByID(eid); err != nil {
 		fail(w, err)
 		return
 	}
-	p := &models.Post{EventID: eid, Name: strings.TrimSpace(in.Name), Description: in.Description, Restricted: in.Restricted}
+	p.EventID = eid
 	if err := a.Store.CreatePost(p); err != nil {
 		fail(w, err)
 		return
@@ -519,11 +556,12 @@ func (a *API) updatePost(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	if strings.TrimSpace(in.Name) == "" {
-		writeErr(w, http.StatusBadRequest, "nom requis")
+	p, msg := in.toPost()
+	if p == nil {
+		writeErr(w, http.StatusBadRequest, msg)
 		return
 	}
-	p := &models.Post{ID: id, Name: strings.TrimSpace(in.Name), Description: in.Description, Restricted: in.Restricted}
+	p.ID = id
 	if err := a.Store.UpdatePost(p); err != nil {
 		fail(w, err)
 		return

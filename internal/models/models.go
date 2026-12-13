@@ -59,6 +59,11 @@ type Post struct {
 	// Restricted : poste « sur sélection », attribué automatiquement aux seuls
 	// bénévoles qui l'ont choisi (ex. Régie/Son, Lights).
 	Restricted bool `json:"restricted"`
+	// Réglages de génération automatique (voir migration 004).
+	Staff           int    `json:"staff"`             // personnes en même temps (0 = poste non généré)
+	MaxShiftMinutes int    `json:"max_shift_minutes"` // durée max d'un créneau (0 = sans limite)
+	CoverStart      string `json:"cover_start"`       // plage à couvrir ("" = toute la soirée)
+	CoverEnd        string `json:"cover_end"`
 }
 
 type Shift struct {
@@ -380,14 +385,14 @@ func (s *Store) EventDetail(id int64) (*EventDetail, error) {
 	}
 	d := &EventDetail{Event: *ev, Posts: []PostView{}}
 
-	prows, err := s.DB.Query(`SELECT id,event_id,name,description,restricted FROM posts WHERE event_id=? ORDER BY id`, id)
+	prows, err := s.DB.Query(`SELECT id,event_id,name,description,restricted,staff,max_shift_minutes,cover_start,cover_end FROM posts WHERE event_id=? ORDER BY id`, id)
 	if err != nil {
 		return nil, err
 	}
 	idx := map[int64]int{}
 	for prows.Next() {
 		var p PostView
-		if err := prows.Scan(&p.ID, &p.EventID, &p.Name, &p.Description, &p.Restricted); err != nil {
+		if err := prows.Scan(&p.ID, &p.EventID, &p.Name, &p.Description, &p.Restricted, &p.Staff, &p.MaxShiftMinutes, &p.CoverStart, &p.CoverEnd); err != nil {
 			prows.Close()
 			return nil, err
 		}
@@ -440,7 +445,8 @@ func (s *Store) EventDetail(id int64) (*EventDetail, error) {
 // ---------- Posts & Shifts ----------
 
 func (s *Store) CreatePost(p *Post) error {
-	res, err := s.DB.Exec(`INSERT INTO posts(event_id,name,description,restricted) VALUES (?,?,?,?)`, p.EventID, p.Name, p.Description, p.Restricted)
+	res, err := s.DB.Exec(`INSERT INTO posts(event_id,name,description,restricted,staff,max_shift_minutes,cover_start,cover_end) VALUES (?,?,?,?,?,?,?,?)`,
+		p.EventID, p.Name, p.Description, p.Restricted, p.Staff, p.MaxShiftMinutes, p.CoverStart, p.CoverEnd)
 	if err != nil {
 		return err
 	}
@@ -449,7 +455,8 @@ func (s *Store) CreatePost(p *Post) error {
 }
 
 func (s *Store) UpdatePost(p *Post) error {
-	res, err := s.DB.Exec(`UPDATE posts SET name=?,description=?,restricted=? WHERE id=?`, p.Name, p.Description, p.Restricted, p.ID)
+	res, err := s.DB.Exec(`UPDATE posts SET name=?,description=?,restricted=?,staff=?,max_shift_minutes=?,cover_start=?,cover_end=? WHERE id=?`,
+		p.Name, p.Description, p.Restricted, p.Staff, p.MaxShiftMinutes, p.CoverStart, p.CoverEnd, p.ID)
 	if err != nil {
 		return err
 	}
@@ -461,7 +468,7 @@ func (s *Store) UpdatePost(p *Post) error {
 
 func (s *Store) PostByID(id int64) (*Post, error) {
 	var p Post
-	err := s.DB.QueryRow(`SELECT id,event_id,name,description,restricted FROM posts WHERE id=?`, id).Scan(&p.ID, &p.EventID, &p.Name, &p.Description, &p.Restricted)
+	err := s.DB.QueryRow(`SELECT id,event_id,name,description,restricted,staff,max_shift_minutes,cover_start,cover_end FROM posts WHERE id=?`, id).Scan(&p.ID, &p.EventID, &p.Name, &p.Description, &p.Restricted, &p.Staff, &p.MaxShiftMinutes, &p.CoverStart, &p.CoverEnd)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -737,5 +744,28 @@ func (s *Store) AllPreferences(eventID int64) (map[int64]*Preferences, error) {
 func (s *Store) ClearEventAssignments(eventID int64) error {
 	_, err := s.DB.Exec(`DELETE FROM assignments WHERE shift_id IN (
 		SELECT s.id FROM shifts s JOIN posts p ON p.id=s.post_id WHERE p.event_id=?)`, eventID)
+	return err
+}
+
+// CreateShifts insère plusieurs créneaux en une seule transaction.
+func (s *Store) CreateShifts(shifts []Shift) error {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, sh := range shifts {
+		if _, err := tx.Exec(`INSERT INTO shifts(post_id,start_time,end_time,max_volunteers) VALUES (?,?,?,?)`,
+			sh.PostID, sh.StartTime, sh.EndTime, sh.MaxVolunteers); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// DeleteAutoShifts supprime les créneaux (et leurs inscriptions) des postes
+// de la soirée réglés pour la génération automatique (staff > 0).
+func (s *Store) DeleteAutoShifts(eventID int64) error {
+	_, err := s.DB.Exec(`DELETE FROM shifts WHERE post_id IN (SELECT id FROM posts WHERE event_id=? AND staff>0)`, eventID)
 	return err
 }

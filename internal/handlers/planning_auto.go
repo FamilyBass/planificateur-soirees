@@ -144,8 +144,54 @@ func (a *API) storePreferences(w http.ResponseWriter, r *http.Request, eventID, 
 	a.sendPreferences(w, eventID, userID)
 }
 
+// maxBlocksPerPost borne le nombre de créneaux créés d'un coup pour un poste.
+const maxBlocksPerPost = 500
+
+// createAutoShifts crée, pour chaque poste réglé (staff > 0), les créneaux qui
+// manquent sur sa plage à couvrir, découpés selon sa durée maximale, puis
+// renvoie la soirée à jour. Les créneaux déjà présents sont conservés.
+func (a *API) createAutoShifts(eventID int64, report *GenerateReport) (*models.EventDetail, error) {
+	d, err := a.Store.EventDetail(eventID)
+	if err != nil {
+		return nil, err
+	}
+	parse := func(s string) time.Time { t, _ := time.Parse(models.TimeLayout, s); return t }
+	var toCreate []models.Shift
+	for _, p := range d.Posts {
+		if p.Staff <= 0 {
+			continue
+		}
+		window := planner.Range{Start: parse(d.DateStart), End: parse(d.DateEnd)}
+		if p.CoverStart != "" && p.CoverEnd != "" {
+			window = planner.Range{Start: parse(p.CoverStart), End: parse(p.CoverEnd)}
+		}
+		var existing []planner.Range
+		for _, s := range p.Shifts {
+			existing = append(existing, planner.Range{Start: parse(s.StartTime), End: parse(s.EndTime)})
+		}
+		blocks := planner.Slice(window, existing, time.Duration(p.MaxShiftMinutes)*time.Minute)
+		if len(blocks) > maxBlocksPerPost {
+			blocks = blocks[:maxBlocksPerPost]
+		}
+		for _, b := range blocks {
+			toCreate = append(toCreate, models.Shift{PostID: p.ID, MaxVolunteers: p.Staff,
+				StartTime: b.Start.UTC().Format(models.TimeLayout), EndTime: b.End.UTC().Format(models.TimeLayout)})
+		}
+	}
+	if len(toCreate) == 0 {
+		return d, nil
+	}
+	if err := a.Store.CreateShifts(toCreate); err != nil {
+		return nil, err
+	}
+	report.CreatedShifts = len(toCreate)
+	return a.Store.EventDetail(eventID)
+}
+
 // GenerateReport résume ce qu'a fait la génération automatique.
 type GenerateReport struct {
+	CreatedShifts   int           `json:"created_shifts"`   // créneaux créés d'après les réglages des postes
+	TotalShifts     int           `json:"total_shifts"`     // créneaux de la soirée après génération
 	Assigned        int           `json:"assigned"`         // inscriptions créées
 	Volunteers      int           `json:"volunteers"`       // bénévoles pris en compte
 	WithPreferences int           `json:"with_preferences"` // dont ayant saisi des préférences
@@ -173,12 +219,19 @@ func (a *API) generatePlanning(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.Replace {
+		// Repartir de zéro : inscriptions effacées, et créneaux des postes réglés
+		// pour la génération automatique recréés d'après leurs réglages.
 		if err := a.Store.ClearEventAssignments(id); err != nil {
 			fail(w, err)
 			return
 		}
+		if err := a.Store.DeleteAutoShifts(id); err != nil {
+			fail(w, err)
+			return
+		}
 	}
-	d, err := a.Store.EventDetail(id)
+	report := GenerateReport{Gaps: []planner.Gap{}}
+	d, err := a.createAutoShifts(id, &report)
 	if err != nil {
 		fail(w, err)
 		return
@@ -195,7 +248,6 @@ func (a *API) generatePlanning(w http.ResponseWriter, r *http.Request) {
 	}
 
 	parse := func(s string) time.Time { t, _ := time.Parse(models.TimeLayout, s); return t }
-	report := GenerateReport{Gaps: []planner.Gap{}}
 	var input planner.Input
 	for _, u := range users {
 		if u.Role != "volunteer" {
@@ -216,7 +268,7 @@ func (a *API) generatePlanning(w http.ResponseWriter, r *http.Request) {
 	report.Volunteers = len(input.Volunteers)
 	for _, p := range d.Posts {
 		for _, s := range p.Shifts {
-			ps := planner.Shift{ID: s.ID, PostID: p.ID, Restricted: p.Restricted, Capacity: s.MaxVolunteers,
+			ps := planner.Shift{ID: s.ID, PostID: p.ID, Restricted: p.Restricted, NoBackToBack: p.MaxShiftMinutes > 0, Capacity: s.MaxVolunteers,
 				Range: planner.Range{Start: parse(s.StartTime), End: parse(s.EndTime)}}
 			for _, v := range s.Volunteers {
 				ps.Assigned = append(ps.Assigned, v.UserID)
@@ -225,6 +277,9 @@ func (a *API) generatePlanning(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	for _, p := range d.Posts {
+		report.TotalShifts += len(p.Shifts)
+	}
 	res := planner.Generate(input)
 	missing := map[int64]int{}
 	for _, g := range res.Unfilled {

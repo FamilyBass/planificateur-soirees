@@ -17,14 +17,22 @@ type Range struct{ Start, End time.Time }
 
 func (r Range) overlaps(o Range) bool { return r.Start.Before(o.End) && r.End.After(o.Start) }
 
+type busyEntry struct {
+	r    Range
+	post int64
+}
+
 type Shift struct {
 	ID     int64
 	PostID int64
 	// Restricted : poste « sur sélection », réservé aux bénévoles qui l'ont choisi.
 	Restricted bool
-	Range      Range
-	Capacity   int
-	Assigned   []int64 // inscrits déjà présents (conservés tels quels)
+	// NoBackToBack : une même personne ne peut pas enchaîner deux créneaux de ce
+	// poste (la durée max du poste n'a de sens que si on change de personne).
+	NoBackToBack bool
+	Range        Range
+	Capacity     int
+	Assigned     []int64 // inscrits déjà présents (conservés tels quels)
 }
 
 type Volunteer struct {
@@ -63,7 +71,7 @@ func Generate(in Input) Result {
 	for i := range in.Volunteers {
 		vols[in.Volunteers[i].ID] = &in.Volunteers[i]
 	}
-	busy := map[int64][]Range{}
+	busy := map[int64][]busyEntry{}
 	load := map[int64]float64{}
 	taken := map[int64]map[int64]bool{} // shift -> users
 	for _, s := range in.Shifts {
@@ -71,7 +79,7 @@ func Generate(in Input) Result {
 		for _, uid := range s.Assigned {
 			taken[s.ID][uid] = true
 			if _, ok := vols[uid]; ok {
-				busy[uid] = append(busy[uid], s.Range)
+				busy[uid] = append(busy[uid], busyEntry{s.Range, s.PostID})
 				load[uid] += s.Range.End.Sub(s.Range.Start).Hours()
 			}
 		}
@@ -131,7 +139,8 @@ func Generate(in Input) Result {
 				}
 				free := true
 				for _, b := range busy[v.ID] {
-					if b.overlaps(t.s.Range) {
+					if b.r.overlaps(t.s.Range) ||
+						(t.s.NoBackToBack && b.post == t.s.PostID && (b.r.End.Equal(t.s.Range.Start) || b.r.Start.Equal(t.s.Range.End))) {
 						free = false
 						break
 					}
@@ -151,7 +160,7 @@ func Generate(in Input) Result {
 				break
 			}
 			taken[t.s.ID][best.ID] = true
-			busy[best.ID] = append(busy[best.ID], t.s.Range)
+			busy[best.ID] = append(busy[best.ID], busyEntry{t.s.Range, t.s.PostID})
 			load[best.ID] += t.s.Range.End.Sub(t.s.Range.Start).Hours()
 			res.Pairs = append(res.Pairs, Pair{ShiftID: t.s.ID, UserID: best.ID})
 		}

@@ -724,3 +724,73 @@ func TestRestrictedPostOnlyForVolunteersWhoChoseIt(t *testing.T) {
 	// L'inscription manuelle reste possible pour le bénévole sans préférence.
 	free.expect(201, "POST", fmt.Sprintf("/api/shifts/%d/signup", s.shiftOverlap), nil)
 }
+
+func TestGenerateCreatesShiftsFromPostSettings(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.user("admin@x.fr", "admin")
+	for i := 1; i <= 4; i++ {
+		e.user(fmt.Sprintf("v%d@x.fr", i), "volunteer")
+	}
+	// Soirée sans aucun créneau (cas réel : tout doit être créé par la génération).
+	var ev models.Event
+	json.Unmarshal(admin.expect(201, "POST", "/api/events", map[string]any{
+		"title": "Grosse soirée", "date_start": "2026-06-01T18:00:00Z", "date_end": "2026-06-02T04:00:00Z", "is_published": true}), &ev)
+	var bar, light models.Post
+	json.Unmarshal(admin.expect(201, "POST", fmt.Sprintf("/api/events/%d/posts", ev.ID), map[string]any{
+		"name": "Bar", "staff": 2, "max_shift_minutes": 120,
+		"cover_start": "2026-06-01T22:00:00Z", "cover_end": "2026-06-02T04:00:00Z"}), &bar)
+	json.Unmarshal(admin.expect(201, "POST", fmt.Sprintf("/api/events/%d/posts", ev.ID), map[string]any{"name": "Light"}), &light) // non réglé
+	gen := fmt.Sprintf("/api/events/%d/generate", ev.ID)
+	postPath := func(id int64) string { return fmt.Sprintf("/api/posts/%d", id) }
+
+	// Validation des réglages.
+	admin.expect(400, "PUT", postPath(bar.ID), map[string]any{"name": "Bar", "staff": 2, "max_shift_minutes": 5})
+	admin.expect(400, "PUT", postPath(bar.ID), map[string]any{"name": "Bar", "staff": -1})
+	admin.expect(400, "PUT", postPath(bar.ID), map[string]any{"name": "Bar", "cover_start": "2026-06-02T04:00:00Z", "cover_end": "2026-06-01T22:00:00Z"})
+
+	type report struct {
+		Created int `json:"created_shifts"`
+		Total   int `json:"total_shifts"`
+		Assign  int `json:"assigned"`
+		Missing int `json:"missing_seats"`
+	}
+	var rep report
+	json.Unmarshal(admin.expect(200, "POST", gen, map[string]any{}), &rep)
+	if rep.Created != 3 || rep.Total != 3 || rep.Assign != 6 || rep.Missing != 0 {
+		t.Fatalf("rapport inattendu : %+v", rep)
+	}
+
+	var d models.EventDetail
+	json.Unmarshal(admin.expect(200, "GET", fmt.Sprintf("/api/events/%d", ev.ID), nil), &d)
+	barShifts := d.Posts[0].Shifts
+	if len(barShifts) != 3 || len(d.Posts[1].Shifts) != 0 {
+		t.Fatalf("3 créneaux sur le Bar, aucun sur Light attendus : %+v", d.Posts)
+	}
+	want := []string{"2026-06-01T22:00:00Z", "2026-06-02T00:00:00Z", "2026-06-02T02:00:00Z", "2026-06-02T04:00:00Z"}
+	for i, sh := range barShifts {
+		if sh.StartTime != want[i] || sh.EndTime != want[i+1] || sh.MaxVolunteers != 2 || len(sh.Volunteers) != 2 {
+			t.Errorf("créneau %d inattendu : %+v", i, sh)
+		}
+	}
+	// Personne n'enchaîne deux créneaux du Bar : on change de personne.
+	for i := 1; i < len(barShifts); i++ {
+		for _, a := range barShifts[i-1].Volunteers {
+			for _, b := range barShifts[i].Volunteers {
+				if a.UserID == b.UserID {
+					t.Errorf("%s enchaîne deux créneaux du Bar", a.Pseudo)
+				}
+			}
+		}
+	}
+
+	// Relancer ne duplique rien.
+	json.Unmarshal(admin.expect(200, "POST", gen, map[string]any{}), &rep)
+	if rep.Created != 0 || rep.Total != 3 || rep.Assign != 0 {
+		t.Errorf("relance sans remplacement : %+v", rep)
+	}
+	// Repartir de zéro recrée les créneaux sans doublons.
+	json.Unmarshal(admin.expect(200, "POST", gen, map[string]any{"replace": true}), &rep)
+	if rep.Created != 3 || rep.Total != 3 || rep.Assign != 6 {
+		t.Errorf("relance avec remplacement : %+v", rep)
+	}
+}
