@@ -10,3 +10,4 @@ frontend/dist/*
 !/deploy/family-planning.service
 /family-planning.exe
 .env
+temp.txt
