@@ -2,7 +2,6 @@
 package ics
 
 import (
-	"fmt"
 	"strings"
 	"time"
 )
@@ -71,8 +70,11 @@ func fold(s string) string {
 	return b.String()
 }
 
-// Filename nettoie un nom pour Content-Disposition.
-func Filename(s string) string {
+// Filename nettoie un nom pour Content-Disposition (extension .ics).
+func Filename(s string) string { return Slug(s) + ".ics" }
+
+// Slug réduit un texte à [a-z0-9-] (« planning » si rien d'exploitable).
+func Slug(s string) string {
 	var b strings.Builder
 	for _, r := range strings.ToLower(s) {
 		switch {
@@ -88,5 +90,5 @@ func Filename(s string) string {
 	if out == "" {
 		out = "planning"
 	}
-	return fmt.Sprintf("%s.ics", out)
+	return out
 }

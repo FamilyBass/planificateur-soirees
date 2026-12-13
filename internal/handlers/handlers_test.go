@@ -503,3 +503,29 @@ func TestCalendarICSOnlyOwnShifts(t *testing.T) {
 		t.Fatalf("l'admin ne doit voir que ses propres créneaux:\n%s", empty)
 	}
 }
+
+func TestEventPlanningPDF(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.user("admin@x.fr", "admin")
+	v1, _ := e.user("v1@x.fr", "volunteer")
+	viewer, _ := e.user("viewer@x.fr", "viewer")
+	pub := e.seed(admin, true)
+	hidden := e.seed(admin, false)
+	v1.expect(201, "POST", fmt.Sprintf("/api/shifts/%d/signup", pub.shiftA), nil)
+	url := func(id int64) string { return fmt.Sprintf("/api/events/%d/planning.pdf?tz=Europe/Paris", id) }
+
+	for name, c := range map[string]*client{"admin": admin, "volunteer": v1, "viewer": viewer} {
+		b := c.expect(200, "GET", url(pub.event), nil)
+		if !bytes.HasPrefix(b, []byte("%PDF-")) || !bytes.Contains(b[len(b)-16:], []byte("%%EOF")) {
+			t.Fatalf("%s : PDF invalide", name)
+		}
+	}
+	// fuseau inconnu -> repli sur le fuseau par défaut, pas d'erreur
+	admin.expect(200, "GET", fmt.Sprintf("/api/events/%d/planning.pdf?tz=Nope/Zone", pub.event), nil)
+
+	e.anon().expect(401, "GET", url(pub.event), nil)
+	admin.expect(404, "GET", url(99999), nil)
+	// soirée non publiée : admin seulement
+	admin.expect(200, "GET", url(hidden.event), nil)
+	v1.expect(404, "GET", url(hidden.event), nil)
+}

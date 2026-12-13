@@ -154,6 +154,13 @@ function GlobalPlanning({ ev, meId }: { ev: EventDetail; meId?: number }) {
           <button className={mode === 'post' ? 'active' : ''} onClick={() => setMode('post')}>Par poste</button>
           <button className={mode === 'person' ? 'active' : ''} onClick={() => setMode('person')}>Par bénévole</button>
         </div>
+        <a
+          className="btn small ghost"
+          href={`/api/events/${ev.id}/planning.pdf?tz=${encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone)}`}
+          download
+        >
+          📄 Exporter en PDF
+        </a>
         <span className="muted small">Fais défiler horizontalement →</span>
       </div>
       <div className="gantt">

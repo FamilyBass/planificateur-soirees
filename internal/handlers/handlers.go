@@ -10,10 +10,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	_ "time/tzdata" // fuseaux horaires embarqués (le Pi peut ne pas avoir /usr/share/zoneinfo)
 
 	"family-planning/internal/auth"
 	"family-planning/internal/ics"
 	"family-planning/internal/models"
+	"family-planning/internal/pdfexport"
 )
 
 type API struct {
@@ -78,6 +80,7 @@ func (a *API) Routes(mux *http.ServeMux) {
 
 	mux.HandleFunc("GET /api/events", any_(a.listEvents))
 	mux.HandleFunc("GET /api/events/{id}", any_(a.getEvent))
+	mux.HandleFunc("GET /api/events/{id}/planning.pdf", any_(a.eventPlanningPDF))
 	mux.HandleFunc("GET /api/me/assignments", any_(a.myAssignments))
 	mux.HandleFunc("GET /api/me/calendar.ics", any_(a.myCalendar))
 	mux.HandleFunc("GET /api/me/shifts/{id}/calendar.ics", any_(a.myShiftCalendar))
@@ -200,6 +203,39 @@ func (a *API) getEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, d)
+}
+
+// eventPlanningPDF : planning global d'une soirée en PDF (A4 paysage, imprimable).
+// Le paramètre ?tz=<fuseau IANA> fixe le fuseau d'affichage des heures (défaut : Europe/Paris).
+func (a *API) eventPlanningPDF(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	d, err := a.Store.EventDetail(id)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if u := auth.UserFrom(r.Context()); u.Role != "admin" && !d.IsPublished {
+		writeErr(w, http.StatusNotFound, models.ErrNotFound.Error())
+		return
+	}
+	loc, err := time.LoadLocation(r.URL.Query().Get("tz"))
+	if err != nil || r.URL.Query().Get("tz") == "" {
+		if loc, err = time.LoadLocation("Europe/Paris"); err != nil {
+			loc = time.UTC
+		}
+	}
+	pdf, err := pdfexport.Build(d, loc, time.Now())
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/pdf")
+	w.Header().Set("Content-Disposition", `attachment; filename="planning-`+ics.Slug(d.Title)+`.pdf"`)
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(pdf)
 }
 
 func (a *API) myAssignments(w http.ResponseWriter, r *http.Request) {
