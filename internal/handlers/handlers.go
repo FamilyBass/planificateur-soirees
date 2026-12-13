@@ -105,6 +105,10 @@ func (a *API) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/shifts/{id}/assignments/{userId}", admin(a.adminUnassign))
 
 	mux.HandleFunc("GET /api/admin/users", admin(a.listUsers))
+	mux.HandleFunc("POST /api/admin/users", admin(a.createUser))
+	mux.HandleFunc("GET /api/admin/events/{id}/preferences", admin(a.allPreferences))
+	mux.HandleFunc("GET /api/admin/events/{id}/preferences/{userId}", admin(a.getUserPreferences))
+	mux.HandleFunc("PUT /api/admin/events/{id}/preferences/{userId}", admin(a.setUserPreferences))
 	mux.HandleFunc("POST /api/admin/users/purge", admin(a.purgeUsers))
 	mux.HandleFunc("POST /api/admin/users/{id}/approve", admin(a.approveUser))
 	mux.HandleFunc("POST /api/admin/users/{id}/reject", admin(a.rejectUser))
@@ -478,6 +482,7 @@ func (a *API) del(w http.ResponseWriter, r *http.Request, f func(int64) error) {
 type postIn struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
+	Restricted  bool   `json:"restricted"`
 }
 
 func (a *API) createPost(w http.ResponseWriter, r *http.Request) {
@@ -497,7 +502,7 @@ func (a *API) createPost(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	p := &models.Post{EventID: eid, Name: strings.TrimSpace(in.Name), Description: in.Description}
+	p := &models.Post{EventID: eid, Name: strings.TrimSpace(in.Name), Description: in.Description, Restricted: in.Restricted}
 	if err := a.Store.CreatePost(p); err != nil {
 		fail(w, err)
 		return
@@ -518,7 +523,7 @@ func (a *API) updatePost(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "nom requis")
 		return
 	}
-	p := &models.Post{ID: id, Name: strings.TrimSpace(in.Name), Description: in.Description}
+	p := &models.Post{ID: id, Name: strings.TrimSpace(in.Name), Description: in.Description, Restricted: in.Restricted}
 	if err := a.Store.UpdatePost(p); err != nil {
 		fail(w, err)
 		return

@@ -56,6 +56,9 @@ type Post struct {
 	EventID     int64  `json:"event_id"`
 	Name        string `json:"name"`
 	Description string `json:"description"`
+	// Restricted : poste « sur sélection », attribué automatiquement aux seuls
+	// bénévoles qui l'ont choisi (ex. Régie/Son, Lights).
+	Restricted bool `json:"restricted"`
 }
 
 type Shift struct {
@@ -257,6 +260,10 @@ func (s *Store) PurgeUsers(roles []string) (int64, error) {
 	return res.RowsAffected()
 }
 
+// NoLoginDomain : les bénévoles créés par un admin sans compte de connexion
+// reçoivent une adresse factice sous ce domaine (réservé, jamais routable).
+const NoLoginDomain = "@sans-compte.invalid"
+
 func (s *Store) HasAdmin() (bool, error) {
 	var n int
 	err := s.DB.QueryRow(`SELECT COUNT(*) FROM users WHERE role='admin'`).Scan(&n)
@@ -373,14 +380,14 @@ func (s *Store) EventDetail(id int64) (*EventDetail, error) {
 	}
 	d := &EventDetail{Event: *ev, Posts: []PostView{}}
 
-	prows, err := s.DB.Query(`SELECT id,event_id,name,description FROM posts WHERE event_id=? ORDER BY id`, id)
+	prows, err := s.DB.Query(`SELECT id,event_id,name,description,restricted FROM posts WHERE event_id=? ORDER BY id`, id)
 	if err != nil {
 		return nil, err
 	}
 	idx := map[int64]int{}
 	for prows.Next() {
 		var p PostView
-		if err := prows.Scan(&p.ID, &p.EventID, &p.Name, &p.Description); err != nil {
+		if err := prows.Scan(&p.ID, &p.EventID, &p.Name, &p.Description, &p.Restricted); err != nil {
 			prows.Close()
 			return nil, err
 		}
@@ -433,7 +440,7 @@ func (s *Store) EventDetail(id int64) (*EventDetail, error) {
 // ---------- Posts & Shifts ----------
 
 func (s *Store) CreatePost(p *Post) error {
-	res, err := s.DB.Exec(`INSERT INTO posts(event_id,name,description) VALUES (?,?,?)`, p.EventID, p.Name, p.Description)
+	res, err := s.DB.Exec(`INSERT INTO posts(event_id,name,description,restricted) VALUES (?,?,?,?)`, p.EventID, p.Name, p.Description, p.Restricted)
 	if err != nil {
 		return err
 	}
@@ -442,7 +449,7 @@ func (s *Store) CreatePost(p *Post) error {
 }
 
 func (s *Store) UpdatePost(p *Post) error {
-	res, err := s.DB.Exec(`UPDATE posts SET name=?,description=? WHERE id=?`, p.Name, p.Description, p.ID)
+	res, err := s.DB.Exec(`UPDATE posts SET name=?,description=?,restricted=? WHERE id=?`, p.Name, p.Description, p.Restricted, p.ID)
 	if err != nil {
 		return err
 	}
@@ -454,7 +461,7 @@ func (s *Store) UpdatePost(p *Post) error {
 
 func (s *Store) PostByID(id int64) (*Post, error) {
 	var p Post
-	err := s.DB.QueryRow(`SELECT id,event_id,name,description FROM posts WHERE id=?`, id).Scan(&p.ID, &p.EventID, &p.Name, &p.Description)
+	err := s.DB.QueryRow(`SELECT id,event_id,name,description,restricted FROM posts WHERE id=?`, id).Scan(&p.ID, &p.EventID, &p.Name, &p.Description, &p.Restricted)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

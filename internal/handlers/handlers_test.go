@@ -645,3 +645,82 @@ func TestGeneratePlanning(t *testing.T) {
 		}
 	}
 }
+
+func TestAdminManagesPreferencesAndNoLoginVolunteers(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.user("admin@x.fr", "admin")
+	vol, _ := e.user("v@x.fr", "volunteer")
+	s := e.seed(admin, true)
+
+	// L'admin crée un bénévole qui n'utilise pas l'application.
+	var ghost models.User
+	json.Unmarshal(admin.expect(201, "POST", "/api/admin/users", map[string]any{"pseudo": "Camille", "phone": "0600000000"}), &ghost)
+	if ghost.Role != "volunteer" || ghost.Status != "active" || !strings.HasSuffix(ghost.Email, models.NoLoginDomain) {
+		t.Fatalf("profil sans compte inattendu : %+v", ghost)
+	}
+	admin.expect(400, "POST", "/api/admin/users", map[string]any{"pseudo": "  "})
+	vol.expect(403, "POST", "/api/admin/users", map[string]any{"pseudo": "X"})
+	// Impossible de se connecter avec ce profil.
+	e.anon().expect(401, "POST", "/api/auth/login", map[string]string{"email": ghost.Email, "password": ""})
+
+	// L'admin saisit ses préférences à sa place (même sur une soirée non publiée).
+	hidden := e.seed(admin, false)
+	pp := func(ev, uid int64) string { return fmt.Sprintf("/api/admin/events/%d/preferences/%d", ev, uid) }
+	body := map[string]any{"post_ids": []int64{hidden.post}, "unavailabilities": []map[string]string{
+		{"start_time": "2026-06-01T18:00:00Z", "end_time": "2026-06-01T19:00:00Z"}}}
+	admin.expect(200, "PUT", pp(hidden.event, ghost.ID), body)
+	var got models.Preferences
+	json.Unmarshal(admin.expect(200, "GET", pp(hidden.event, ghost.ID), nil), &got)
+	if len(got.PostIDs) != 1 || len(got.Unavailabilities) != 1 {
+		t.Fatalf("préférences non enregistrées : %+v", got)
+	}
+	var all map[int64]models.Preferences
+	json.Unmarshal(admin.expect(200, "GET", fmt.Sprintf("/api/admin/events/%d/preferences", hidden.event), nil), &all)
+	if len(all[ghost.ID].PostIDs) != 1 {
+		t.Fatalf("synthèse admin inattendue : %+v", all)
+	}
+	vol.expect(403, "PUT", pp(hidden.event, ghost.ID), body)
+	admin.expect(404, "GET", pp(hidden.event, 9999), nil)
+	admin.expect(400, "PUT", pp(hidden.event, ghost.ID), map[string]any{"post_ids": []int64{s.post}}) // poste d'une autre soirée
+
+	// Les profils sans compte sont pris en compte par la génération.
+	admin.expect(200, "PUT", pp(s.event, ghost.ID), map[string]any{"post_ids": []int64{s.post}})
+	var rep struct {
+		Volunteers      int `json:"volunteers"`
+		WithPreferences int `json:"with_preferences"`
+	}
+	json.Unmarshal(admin.expect(200, "POST", fmt.Sprintf("/api/events/%d/generate", s.event), map[string]any{}), &rep)
+	if rep.Volunteers != 2 || rep.WithPreferences != 1 {
+		t.Errorf("rapport inattendu : %+v", rep)
+	}
+}
+
+func TestRestrictedPostOnlyForVolunteersWhoChoseIt(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.user("admin@x.fr", "admin")
+	free, freeID := e.user("free@x.fr", "volunteer") // aucune préférence
+	tech, techID := e.user("tech@x.fr", "volunteer") // a choisi la régie
+	s := e.seed(admin, true)
+
+	// Le poste devient « sur sélection » : la valeur est conservée par l'API.
+	admin.expect(200, "PUT", fmt.Sprintf("/api/posts/%d", s.post), map[string]any{"name": "Régie/Son", "restricted": true})
+	var d models.EventDetail
+	json.Unmarshal(admin.expect(200, "GET", fmt.Sprintf("/api/events/%d", s.event), nil), &d)
+	if !d.Posts[0].Restricted {
+		t.Fatalf("le poste devrait être restreint : %+v", d.Posts[0])
+	}
+	tech.expect(200, "PUT", fmt.Sprintf("/api/events/%d/preferences", s.event), map[string]any{"post_ids": []int64{s.post}})
+
+	admin.expect(200, "POST", fmt.Sprintf("/api/events/%d/generate", s.event), map[string]any{})
+	var mineFree, mineTech []models.MyAssignment
+	json.Unmarshal(free.expect(200, "GET", "/api/me/assignments", nil), &mineFree)
+	json.Unmarshal(tech.expect(200, "GET", "/api/me/assignments", nil), &mineTech)
+	if len(mineFree) != 0 {
+		t.Errorf("le bénévole sans préférence ne doit pas être sur un poste restreint : %+v (id %d)", mineFree, freeID)
+	}
+	if len(mineTech) == 0 {
+		t.Errorf("le bénévole qui a choisi le poste devrait être affecté (id %d)", techID)
+	}
+	// L'inscription manuelle reste possible pour le bénévole sans préférence.
+	free.expect(201, "POST", fmt.Sprintf("/api/shifts/%d/signup", s.shiftOverlap), nil)
+}

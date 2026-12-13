@@ -128,3 +128,21 @@ func TestDeterministic(t *testing.T) {
 		t.Errorf("départage par identifiant attendu, obtenu %v", a.Pairs)
 	}
 }
+
+func TestRestrictedPostNeedsExplicitChoice(t *testing.T) {
+	in := Input{
+		Shifts: []Shift{{ID: 1, PostID: 10, Restricted: true, Range: rng(0, 2), Capacity: 2}},
+		Volunteers: []Volunteer{
+			{ID: 1},                                  // aucune préférence : exclu d'un poste sur sélection
+			{ID: 2, Posts: map[int64]bool{10: true}}, // a choisi la régie
+			{ID: 3, Posts: map[int64]bool{20: true}}, // a choisi autre chose
+		},
+	}
+	r := Generate(in)
+	if len(r.Pairs) != 1 || r.Pairs[0].UserID != 2 {
+		t.Fatalf("seul le bénévole 2 peut tenir ce poste, obtenu %+v", r.Pairs)
+	}
+	if len(r.Unfilled) != 1 || r.Unfilled[0].Missing != 1 {
+		t.Errorf("une place doit rester vide : %+v", r.Unfilled)
+	}
+}

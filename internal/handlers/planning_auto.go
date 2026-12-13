@@ -1,7 +1,10 @@
 package handlers
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"net/http"
+	"strings"
 	"time"
 
 	"family-planning/internal/auth"
@@ -34,12 +37,7 @@ func (a *API) getPreferences(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	p, err := a.Store.GetPreferences(ev.ID, auth.UserFrom(r.Context()).ID)
-	if err != nil {
-		fail(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, p)
+	a.sendPreferences(w, ev.ID, auth.UserFrom(r.Context()).ID)
 }
 
 func (a *API) setPreferences(w http.ResponseWriter, r *http.Request) {
@@ -47,6 +45,69 @@ func (a *API) setPreferences(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	a.storePreferences(w, r, ev.ID, auth.UserFrom(r.Context()).ID)
+}
+
+// targetVolunteer vérifie la soirée et le bénévole visés par une route admin.
+func (a *API) targetVolunteer(w http.ResponseWriter, r *http.Request) (eventID, userID int64, ok bool) {
+	ev, ok := a.visibleEvent(w, r)
+	if !ok {
+		return 0, 0, false
+	}
+	uid, ok := pathID(w, r, "userId")
+	if !ok {
+		return 0, 0, false
+	}
+	u, err := a.Store.UserByID(uid)
+	if err != nil {
+		fail(w, err)
+		return 0, 0, false
+	}
+	if u.Status != "active" || u.Role == "viewer" {
+		writeErr(w, http.StatusBadRequest, "seuls les comptes actifs volunteer/admin ont des préférences")
+		return 0, 0, false
+	}
+	return ev.ID, u.ID, true
+}
+
+// Routes admin : consulter / saisir les préférences d'un bénévole à sa place
+// (utile pour ceux qui n'utilisent pas l'application).
+func (a *API) getUserPreferences(w http.ResponseWriter, r *http.Request) {
+	if eid, uid, ok := a.targetVolunteer(w, r); ok {
+		a.sendPreferences(w, eid, uid)
+	}
+}
+
+func (a *API) setUserPreferences(w http.ResponseWriter, r *http.Request) {
+	if eid, uid, ok := a.targetVolunteer(w, r); ok {
+		a.storePreferences(w, r, eid, uid)
+	}
+}
+
+// allPreferences : préférences de tous les bénévoles d'une soirée, par id d'utilisateur.
+func (a *API) allPreferences(w http.ResponseWriter, r *http.Request) {
+	ev, ok := a.visibleEvent(w, r)
+	if !ok {
+		return
+	}
+	all, err := a.Store.AllPreferences(ev.ID)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, all)
+}
+
+func (a *API) sendPreferences(w http.ResponseWriter, eventID, userID int64) {
+	p, err := a.Store.GetPreferences(eventID, userID)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (a *API) storePreferences(w http.ResponseWriter, r *http.Request, eventID, userID int64) {
 	var in models.Preferences
 	if !decode(w, r, &in) {
 		return
@@ -72,7 +133,7 @@ func (a *API) setPreferences(w http.ResponseWriter, r *http.Request) {
 		}
 		in.Unavailabilities[i] = models.TimeRange{StartTime: s, EndTime: e}
 	}
-	if err := a.Store.SetPreferences(ev.ID, auth.UserFrom(r.Context()).ID, &in); err != nil {
+	if err := a.Store.SetPreferences(eventID, userID, &in); err != nil {
 		if err == models.ErrNotFound {
 			writeErr(w, http.StatusBadRequest, "poste inconnu pour cette soirée")
 			return
@@ -80,12 +141,7 @@ func (a *API) setPreferences(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	p, err := a.Store.GetPreferences(ev.ID, auth.UserFrom(r.Context()).ID)
-	if err != nil {
-		fail(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, p)
+	a.sendPreferences(w, eventID, userID)
 }
 
 // GenerateReport résume ce qu'a fait la génération automatique.
@@ -160,7 +216,7 @@ func (a *API) generatePlanning(w http.ResponseWriter, r *http.Request) {
 	report.Volunteers = len(input.Volunteers)
 	for _, p := range d.Posts {
 		for _, s := range p.Shifts {
-			ps := planner.Shift{ID: s.ID, PostID: p.ID, Capacity: s.MaxVolunteers,
+			ps := planner.Shift{ID: s.ID, PostID: p.ID, Restricted: p.Restricted, Capacity: s.MaxVolunteers,
 				Range: planner.Range{Start: parse(s.StartTime), End: parse(s.EndTime)}}
 			for _, v := range s.Volunteers {
 				ps.Assigned = append(ps.Assigned, v.UserID)
@@ -197,4 +253,40 @@ func (a *API) generatePlanning(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, report)
+}
+
+// createUser : un admin ajoute un bénévole qui n'utilise pas l'application.
+// Le profil est actif mais sans possibilité de connexion (adresse factice et
+// mot de passe aléatoire inconnu de tous) ; il sert à saisir ses préférences et
+// à l'affecter dans le planning.
+func (a *API) createUser(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Pseudo string `json:"pseudo"`
+		Phone  string `json:"phone"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	pseudo := strings.TrimSpace(in.Pseudo)
+	if pseudo == "" {
+		writeErr(w, http.StatusBadRequest, "pseudo requis")
+		return
+	}
+	rnd := make([]byte, 24)
+	if _, err := rand.Read(rnd); err != nil {
+		fail(w, err)
+		return
+	}
+	hash, err := auth.HashPassword(hex.EncodeToString(rnd[:16]))
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	u, err := a.Store.CreateUser(pseudo, "sc-"+hex.EncodeToString(rnd[16:])+models.NoLoginDomain,
+		strings.TrimSpace(in.Phone), hash, "volunteer", "active")
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, u)
 }

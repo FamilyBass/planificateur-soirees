@@ -18,11 +18,13 @@ type Range struct{ Start, End time.Time }
 func (r Range) overlaps(o Range) bool { return r.Start.Before(o.End) && r.End.After(o.Start) }
 
 type Shift struct {
-	ID       int64
-	PostID   int64
-	Range    Range
-	Capacity int
-	Assigned []int64 // inscrits déjà présents (conservés tels quels)
+	ID     int64
+	PostID int64
+	// Restricted : poste « sur sélection », réservé aux bénévoles qui l'ont choisi.
+	Restricted bool
+	Range      Range
+	Capacity   int
+	Assigned   []int64 // inscrits déjà présents (conservés tels quels)
 }
 
 type Volunteer struct {
@@ -76,7 +78,7 @@ func Generate(in Input) Result {
 	}
 
 	allowed := func(v *Volunteer, s Shift) bool {
-		if len(v.Posts) > 0 && !v.Posts[s.PostID] {
+		if (len(v.Posts) > 0 || s.Restricted) && !v.Posts[s.PostID] {
 			return false
 		}
 		for _, u := range v.Unavailable {
