@@ -4,12 +4,15 @@ package handlers
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/mail"
 	"strconv"
 	"strings"
+	"time"
 
 	"family-planning/internal/auth"
+	"family-planning/internal/ics"
 	"family-planning/internal/models"
 )
 
@@ -76,6 +79,8 @@ func (a *API) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/events", any_(a.listEvents))
 	mux.HandleFunc("GET /api/events/{id}", any_(a.getEvent))
 	mux.HandleFunc("GET /api/me/assignments", any_(a.myAssignments))
+	mux.HandleFunc("GET /api/me/calendar.ics", any_(a.myCalendar))
+	mux.HandleFunc("GET /api/me/shifts/{id}/calendar.ics", any_(a.myShiftCalendar))
 
 	mux.HandleFunc("POST /api/shifts/{id}/signup", vol(a.signup))
 	mux.HandleFunc("DELETE /api/shifts/{id}/signup", vol(a.unsignup))
@@ -204,6 +209,60 @@ func (a *API) myAssignments(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, list)
+}
+
+// serveICS construit le fichier iCalendar à partir des créneaux de l'utilisateur uniquement.
+func serveICS(w http.ResponseWriter, name, file string, list []models.MyAssignment) {
+	events := make([]ics.Event, 0, len(list))
+	for _, m := range list {
+		st, err1 := time.Parse(models.TimeLayout, m.StartTime)
+		en, err2 := time.Parse(models.TimeLayout, m.EndTime)
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		events = append(events, ics.Event{
+			UID:         fmt.Sprintf("shift-%d-%d@family-planning", m.ShiftID, m.AssignmentID),
+			Start:       st,
+			End:         en,
+			Summary:     m.PostName + " – " + m.EventTitle,
+			Location:    m.Location,
+			Description: "Poste : " + m.PostName + "\n" + "Soirée : " + m.EventTitle,
+		})
+	}
+	w.Header().Set("Content-Type", "text/calendar; charset=utf-8")
+	w.Header().Set("Content-Disposition", `inline; filename="`+file+`"`)
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write([]byte(ics.Build(name, events, time.Now())))
+}
+
+// myCalendar : tous les créneaux de l'utilisateur connecté.
+func (a *API) myCalendar(w http.ResponseWriter, r *http.Request) {
+	list, err := a.Store.MyAssignments(auth.UserFrom(r.Context()).ID)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	serveICS(w, "Mon planning", "mon-planning.ics", list)
+}
+
+// myShiftCalendar : un seul créneau, uniquement s'il appartient à l'utilisateur connecté.
+func (a *API) myShiftCalendar(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r, "id")
+	if !ok {
+		return
+	}
+	list, err := a.Store.MyAssignments(auth.UserFrom(r.Context()).ID)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	for _, m := range list {
+		if m.ShiftID == id {
+			serveICS(w, m.PostName+" – "+m.EventTitle, ics.Filename(m.PostName+" "+m.EventTitle), []models.MyAssignment{m})
+			return
+		}
+	}
+	writeErr(w, http.StatusNotFound, "créneau introuvable dans ton planning")
 }
 
 // ---------- Inscriptions ----------

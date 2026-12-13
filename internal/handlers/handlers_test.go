@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -472,5 +473,33 @@ func TestWALAndBackupOnFile(t *testing.T) {
 	}
 	if err := database.Backup(db, t.TempDir()+"/b.db"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCalendarICSOnlyOwnShifts(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.user("admin@x.fr", "admin")
+	v1, _ := e.user("v1@x.fr", "volunteer")
+	v2, _ := e.user("v2@x.fr", "volunteer")
+	s := e.seed(admin, true)
+	su := func(id int64) string { return fmt.Sprintf("/api/shifts/%d/signup", id) }
+	one := func(id int64) string { return fmt.Sprintf("/api/me/shifts/%d/calendar.ics", id) }
+
+	v1.expect(201, "POST", su(s.shiftA), nil)
+	v2.expect(201, "POST", su(s.shiftB), nil)
+
+	all := string(v1.expect(200, "GET", "/api/me/calendar.ics", nil))
+	if strings.Count(all, "BEGIN:VEVENT") != 1 || !strings.Contains(all, "DTSTART:20260601T180000Z") ||
+		!strings.Contains(all, "SUMMARY:Bar – Soirée test") || strings.Contains(all, "T200000Z\r\nDTEND:20260601T220000Z") {
+		t.Fatalf("ics inattendu pour v1:\n%s", all)
+	}
+	v1.expect(200, "GET", one(s.shiftA), nil)
+	v1.expect(404, "GET", one(s.shiftB), nil) // créneau d'un autre bénévole
+	v2.expect(404, "GET", one(s.shiftA), nil)
+	e.anon().expect(401, "GET", "/api/me/calendar.ics", nil)
+
+	empty := string(admin.expect(200, "GET", "/api/me/calendar.ics", nil))
+	if strings.Contains(empty, "BEGIN:VEVENT") {
+		t.Fatalf("l'admin ne doit voir que ses propres créneaux:\n%s", empty)
 	}
 }

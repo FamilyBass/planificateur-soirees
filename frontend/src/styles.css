@@ -99,7 +99,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); outline
 .shift-info { flex: 1; min-width: 0; display: grid; gap: 0.25rem; }
 .count { margin-left: 0.5rem; padding: 0 0.5rem; border-radius: 999px; background: var(--surface-2); font-size: 0.85rem; }
 .count.full { background: var(--accent); }
-.shift .btn { flex-shrink: 0; }
+.shift .btn, .shift .row { flex-shrink: 0; }
 
 .tabs { display: flex; gap: 0.25rem; border-bottom: 1px solid var(--border); margin-bottom: 1rem; overflow-x: auto; }
 .tabs button {

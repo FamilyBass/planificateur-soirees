@@ -23,6 +23,11 @@ export default function MyPlanning() {
   return (
     <>
       <h1>Mon planning</h1>
+      {items.length > 0 && (
+        <p>
+          <a className="btn" href="/api/me/calendar.ics">📅 Tout ajouter à mon agenda</a>
+        </p>
+      )}
       {error && <p className="alert error">{error}</p>}
       {items.length === 0 && <p className="muted">Tu n’es inscrit sur aucun créneau. <Link to="/">Voir les soirées</Link></p>}
       <ul className="list">
@@ -35,7 +40,10 @@ export default function MyPlanning() {
                 {a.location && ` · 📍 ${a.location}`}
               </div>
             </div>
-            <button className="btn ghost" onClick={() => leave(a.shift_id)}>Me désinscrire</button>
+            <div className="row">
+              <a className="btn ghost" href={`/api/me/shifts/${a.shift_id}/calendar.ics`}>📅 Agenda</a>
+              <button className="btn ghost" onClick={() => leave(a.shift_id)}>Me désinscrire</button>
+            </div>
           </li>
         ))}
       </ul>
