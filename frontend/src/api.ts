@@ -57,6 +57,25 @@ export interface MyAssignment {
   location: string
 }
 
+export interface TimeRange {
+  start_time: string
+  end_time: string
+}
+
+export interface Preferences {
+  post_ids: number[]
+  unavailabilities: TimeRange[]
+}
+
+export interface GenerateReport {
+  assigned: number
+  volunteers: number
+  with_preferences: number
+  unfilled_shifts: number
+  missing_seats: number
+  gaps: { shift_id: number; missing: number }[]
+}
+
 export class ApiError extends Error {
   status: number
   constructor(status: number, message: string) {
@@ -87,6 +106,9 @@ export const api = {
 
   events: () => request<EventItem[]>('GET', '/events'),
   event: (id: number) => request<EventDetail>('GET', `/events/${id}`),
+  preferences: (eventId: number) => request<Preferences>('GET', `/events/${eventId}/preferences`),
+  savePreferences: (eventId: number, p: Preferences) => request<Preferences>('PUT', `/events/${eventId}/preferences`, p),
+  generate: (eventId: number, replace: boolean) => request<GenerateReport>('POST', `/events/${eventId}/generate`, { replace }),
   myAssignments: () => request<MyAssignment[]>('GET', '/me/assignments'),
   signup: (shiftId: number) => request<unknown>('POST', `/shifts/${shiftId}/signup`),
   unsignup: (shiftId: number) => request<void>('DELETE', `/shifts/${shiftId}/signup`),

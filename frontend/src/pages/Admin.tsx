@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import {
   api, fmtDateTime, fmtRange, fmtTime, isoToLocal, localToISO,
-  type EventDetail, type EventItem, type PostView, type Role, type ShiftView, type User,
+  type EventDetail, type EventItem, type GenerateReport, type PostView, type Role, type ShiftView, type User,
 } from '../api'
 import { useAuth } from '../auth'
 import CalendarView from './CalendarView'
@@ -247,6 +247,8 @@ function EventEditor({ id, onBack }: { id: number; onBack: () => void }) {
             <AssignForm users={assignable} posts={ev.posts} defaultSlot={slot0} submitLabel="Affecter" onSubmit={assign} />
           </section>
 
+          <AutoPlan ev={ev} run={run} />
+
           <div className="gantt-toolbar">
             <div className="seg" role="tablist">
               <button className={view === 'volunteer' ? 'active' : ''} onClick={() => setView('volunteer')}>Par bénévole</button>
@@ -335,6 +337,59 @@ function EventEditor({ id, onBack }: { id: number; onBack: () => void }) {
         </section>
       ))}
     </>
+  )
+}
+
+/** Génération automatique du planning à partir des préférences des bénévoles. */
+function AutoPlan({ ev, run }: { ev: EventDetail; run: (fn: () => Promise<unknown>, ok?: string) => Promise<void> }) {
+  const [replace, setReplace] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [report, setReport] = useState<GenerateReport | null>(null)
+
+  async function go() {
+    if (replace && !confirm('Effacer toutes les inscriptions actuelles de cette soirée avant de générer ?')) return
+    setBusy(true)
+    setReport(null)
+    await run(async () => { setReport(await api.generate(ev.id, replace)) })
+    setBusy(false)
+  }
+
+  const shiftLabel = (id: number) => {
+    for (const p of ev.posts) {
+      const s = p.shifts.find((x) => x.id === id)
+      if (s) return `${p.name} · ${fmtDateTime(s.start_time)} – ${fmtTime(s.end_time)}`
+    }
+    return `Créneau ${id}`
+  }
+
+  return (
+    <section className="card">
+      <h3>Générer le planning automatiquement</h3>
+      <p className="muted small">
+        Remplit les créneaux avec les bénévoles actifs en respectant leurs indisponibilités et leurs postes souhaités,
+        sans chevauchement, en répartissant les heures équitablement. Tu peux ensuite tout modifier à la main.
+      </p>
+      <label className="check">
+        <input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} />
+        Repartir de zéro (efface les inscriptions actuelles)
+      </label>
+      <p className="muted small">Sinon, les inscriptions existantes sont conservées et seules les places libres sont complétées.</p>
+      <button className="btn primary" disabled={busy} onClick={go}>{busy ? 'Génération…' : '⚡ Générer le planning'}</button>
+      {report && (
+        <div className="alert ok">
+          <strong>{report.assigned}</strong> inscription{report.assigned > 1 ? 's' : ''} créée{report.assigned > 1 ? 's' : ''} pour {report.volunteers} bénévole{report.volunteers > 1 ? 's' : ''}
+          {' '}({report.with_preferences} ayant saisi leurs préférences).
+          {report.unfilled_shifts === 0
+            ? ' Tous les créneaux sont complets 🎉'
+            : ` ${report.unfilled_shifts} créneau${report.unfilled_shifts > 1 ? 'x' : ''} incomplet${report.unfilled_shifts > 1 ? 's' : ''} (${report.missing_seats} place${report.missing_seats > 1 ? 's' : ''} manquante${report.missing_seats > 1 ? 's' : ''}) :`}
+          {report.gaps.length > 0 && (
+            <ul>
+              {report.gaps.map((g) => <li key={g.shift_id}>{shiftLabel(g.shift_id)} — il manque {g.missing}</li>)}
+            </ul>
+          )}
+        </div>
+      )}
+    </section>
   )
 }
 

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { api, fmtDateTime, fmtRange, type EventDetail, type ShiftView } from '../api'
+import { api, fmtDateTime, fmtRange, type EventDetail, type ShiftView, type TimeRange } from '../api'
 import { useAuth } from '../auth'
+import { SlotPicker, defaultSlot, slotToISO, type Slot } from '../slots'
 
 export default function EventPage() {
   const { id } = useParams()
@@ -9,7 +10,7 @@ export default function EventPage() {
   const [ev, setEv] = useState<EventDetail | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState<number | null>(null)
-  const [tab, setTab] = useState<'signup' | 'global'>('signup')
+  const [tab, setTab] = useState<'signup' | 'prefs' | 'global'>('signup')
 
   const load = useCallback(() => api.event(Number(id)).then(setEv).catch((e) => setError(e.message)), [id])
   useEffect(() => { load() }, [load])
@@ -42,8 +43,11 @@ export default function EventPage() {
 
       <div className="tabs" role="tablist">
         <button role="tab" aria-selected={tab === 'signup'} className={tab === 'signup' ? 'active' : ''} onClick={() => setTab('signup')}>Inscriptions</button>
+        {canSignup && <button role="tab" aria-selected={tab === 'prefs'} className={tab === 'prefs' ? 'active' : ''} onClick={() => setTab('prefs')}>Mes préférences</button>}
         <button role="tab" aria-selected={tab === 'global'} className={tab === 'global' ? 'active' : ''} onClick={() => setTab('global')}>Planning global</button>
       </div>
+
+      {tab === 'prefs' && canSignup && <PreferencesForm ev={ev} />}
 
       {tab === 'global' && <GlobalPlanning ev={ev} meId={user?.id} />}
 
@@ -204,5 +208,99 @@ function GlobalPlanning({ ev, meId }: { ev: EventDetail; meId?: number }) {
         ))}
       </div>
     </section>
+  )
+}
+
+const fmtRangeFull = (r: TimeRange) => `${fmtDateTime(r.start_time)} → ${fmtDateTime(r.end_time)}`
+
+/** Préférences du bénévole : plages où il n'est pas disponible + postes qu'il souhaite tenir. */
+function PreferencesForm({ ev }: { ev: EventDetail }) {
+  const [posts, setPosts] = useState<number[]>([])
+  const [unavail, setUnavail] = useState<TimeRange[]>([])
+  const [slot, setSlot] = useState<Slot>(() => defaultSlot(ev.date_start))
+  const [loaded, setLoaded] = useState(false)
+  const [dirty, setDirty] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [msg, setMsg] = useState('')
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    api.preferences(ev.id)
+      .then((p) => { setPosts(p.post_ids); setUnavail(p.unavailabilities); setLoaded(true) })
+      .catch((e) => setError(e.message))
+  }, [ev.id])
+
+  const change = <T,>(set: (v: T) => void) => (v: T) => { set(v); setDirty(true); setMsg('') }
+
+  function addUnavail() {
+    const r = slotToISO(slot)
+    if (new Date(r.end_time) <= new Date(r.start_time)) return
+    change(setUnavail)([...unavail, r].sort((a, b) => a.start_time.localeCompare(b.start_time)))
+  }
+
+  async function save() {
+    setSaving(true)
+    setError('')
+    try {
+      const p = await api.savePreferences(ev.id, { post_ids: posts, unavailabilities: unavail })
+      setPosts(p.post_ids)
+      setUnavail(p.unavailabilities)
+      setDirty(false)
+      setMsg('Préférences enregistrées. L’organisateur en tient compte pour générer le planning.')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Erreur')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  if (!loaded) return error ? <p className="alert error">{error}</p> : <p className="muted">Chargement…</p>
+
+  return (
+    <>
+      <p className="muted small">
+        Indique quand tu n’es pas disponible et sur quels postes tu aimerais être. L’organisateur peut ensuite
+        générer le planning automatiquement en tenant compte de tes choix (tu pourras toujours le modifier).
+      </p>
+      {error && <p className="alert error" role="alert">{error}</p>}
+      {msg && <p className="alert ok">{msg}</p>}
+
+      <section className="card">
+        <h2>Postes souhaités</h2>
+        <p className="muted small">Aucun poste coché = tous les postes me conviennent.</p>
+        <div className="checks">
+          {ev.posts.map((p) => (
+            <label key={p.id} className="check">
+              <input
+                type="checkbox"
+                checked={posts.includes(p.id)}
+                onChange={(e) => change(setPosts)(e.target.checked ? [...posts, p.id] : posts.filter((x) => x !== p.id))}
+              />
+              {p.name}
+            </label>
+          ))}
+        </div>
+      </section>
+
+      <section className="card">
+        <h2>Quand je ne suis pas disponible</h2>
+        <p className="muted small">Je ne serai pas affecté sur ces plages horaires.</p>
+        {unavail.length === 0 && <p className="muted small">Aucune indisponibilité : je suis dispo toute la soirée.</p>}
+        <ul className="list">
+          {unavail.map((r, i) => (
+            <li key={i} className="row between">
+              <span>🚫 {fmtRangeFull(r)}</span>
+              <button className="btn ghost small" onClick={() => change(setUnavail)(unavail.filter((_, j) => j !== i))}>Retirer</button>
+            </li>
+          ))}
+        </ul>
+        <SlotPicker value={slot} onChange={setSlot} />
+        <button type="button" className="btn" onClick={addUnavail}>+ Ajouter cette plage</button>
+      </section>
+
+      <button className="btn primary" disabled={saving || !dirty} onClick={save}>
+        {saving ? 'Enregistrement…' : dirty ? 'Enregistrer mes préférences' : 'Enregistré'}
+      </button>
+    </>
   )
 }
