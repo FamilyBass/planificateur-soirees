@@ -606,3 +606,129 @@ func (s *Store) MyAssignments(userID int64) ([]MyAssignment, error) {
 	}
 	return out, rows.Err()
 }
+
+// ---------- Préférences & génération automatique ----------
+
+type TimeRange struct {
+	StartTime string `json:"start_time"`
+	EndTime   string `json:"end_time"`
+}
+
+// Preferences : choix d'un bénévole pour une soirée.
+type Preferences struct {
+	PostIDs          []int64     `json:"post_ids"`
+	Unavailabilities []TimeRange `json:"unavailabilities"`
+}
+
+func (s *Store) GetPreferences(eventID, userID int64) (*Preferences, error) {
+	p := &Preferences{PostIDs: []int64{}, Unavailabilities: []TimeRange{}}
+	rows, err := s.DB.Query(`SELECT post_id FROM post_preferences WHERE event_id=? AND user_id=? ORDER BY post_id`, eventID, userID)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		p.PostIDs = append(p.PostIDs, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	urows, err := s.DB.Query(`SELECT start_time,end_time FROM unavailabilities WHERE event_id=? AND user_id=? ORDER BY start_time, id`, eventID, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer urows.Close()
+	for urows.Next() {
+		var r TimeRange
+		if err := urows.Scan(&r.StartTime, &r.EndTime); err != nil {
+			return nil, err
+		}
+		p.Unavailabilities = append(p.Unavailabilities, r)
+	}
+	return p, urows.Err()
+}
+
+// SetPreferences remplace les préférences d'un bénévole pour une soirée.
+// Les postes doivent appartenir à la soirée.
+func (s *Store) SetPreferences(eventID, userID int64, p *Preferences) error {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM post_preferences WHERE event_id=? AND user_id=?`, eventID, userID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM unavailabilities WHERE event_id=? AND user_id=?`, eventID, userID); err != nil {
+		return err
+	}
+	for _, pid := range p.PostIDs {
+		var n int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM posts WHERE id=? AND event_id=?`, pid, eventID).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO post_preferences(event_id,user_id,post_id) VALUES (?,?,?)`, eventID, userID, pid); err != nil {
+			return err
+		}
+	}
+	for _, r := range p.Unavailabilities {
+		if _, err := tx.Exec(`INSERT INTO unavailabilities(event_id,user_id,start_time,end_time) VALUES (?,?,?,?)`,
+			eventID, userID, r.StartTime, r.EndTime); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// AllPreferences renvoie les préférences de tous les bénévoles d'une soirée, par utilisateur.
+func (s *Store) AllPreferences(eventID int64) (map[int64]*Preferences, error) {
+	out := map[int64]*Preferences{}
+	get := func(uid int64) *Preferences {
+		if out[uid] == nil {
+			out[uid] = &Preferences{PostIDs: []int64{}, Unavailabilities: []TimeRange{}}
+		}
+		return out[uid]
+	}
+	rows, err := s.DB.Query(`SELECT user_id,post_id FROM post_preferences WHERE event_id=?`, eventID)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var uid, pid int64
+		if err := rows.Scan(&uid, &pid); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		get(uid).PostIDs = append(get(uid).PostIDs, pid)
+	}
+	rows.Close()
+	urows, err := s.DB.Query(`SELECT user_id,start_time,end_time FROM unavailabilities WHERE event_id=?`, eventID)
+	if err != nil {
+		return nil, err
+	}
+	defer urows.Close()
+	for urows.Next() {
+		var uid int64
+		var r TimeRange
+		if err := urows.Scan(&uid, &r.StartTime, &r.EndTime); err != nil {
+			return nil, err
+		}
+		get(uid).Unavailabilities = append(get(uid).Unavailabilities, r)
+	}
+	return out, urows.Err()
+}
+
+// ClearEventAssignments supprime toutes les inscriptions d'une soirée.
+func (s *Store) ClearEventAssignments(eventID int64) error {
+	_, err := s.DB.Exec(`DELETE FROM assignments WHERE shift_id IN (
+		SELECT s.id FROM shifts s JOIN posts p ON p.id=s.post_id WHERE p.event_id=?)`, eventID)
+	return err
+}

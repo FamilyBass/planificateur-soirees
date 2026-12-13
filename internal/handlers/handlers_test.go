@@ -529,3 +529,119 @@ func TestEventPlanningPDF(t *testing.T) {
 	admin.expect(200, "GET", url(hidden.event), nil)
 	v1.expect(404, "GET", url(hidden.event), nil)
 }
+
+func TestPreferencesPermissionsAndValidation(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.user("admin@x.fr", "admin")
+	vol, _ := e.user("v@x.fr", "volunteer")
+	viewer, _ := e.user("w@x.fr", "viewer")
+	pub := e.seed(admin, true)
+	hidden := e.seed(admin, false)
+	path := func(ev int64) string { return fmt.Sprintf("/api/events/%d/preferences", ev) }
+
+	viewer.expect(403, "GET", path(pub.event), nil)
+	e.anon().expect(401, "GET", path(pub.event), nil)
+	vol.expect(404, "GET", path(hidden.event), nil) // soirée non publiée
+
+	good := map[string]any{
+		"post_ids":         []int64{pub.post},
+		"unavailabilities": []map[string]string{{"start_time": "2026-06-01T22:00:00+02:00", "end_time": "2026-06-02T01:00:00+02:00"}},
+	}
+	vol.expect(400, "PUT", path(pub.event), map[string]any{"post_ids": []int64{hidden.post}}) // poste d'une autre soirée
+	vol.expect(400, "PUT", path(pub.event), map[string]any{"unavailabilities": []map[string]string{
+		{"start_time": "2026-06-01T20:00:00Z", "end_time": "2026-06-01T19:00:00Z"}}})
+	vol.expect(400, "PUT", path(pub.event), map[string]any{"unavailabilities": []map[string]string{
+		{"start_time": "pas une date", "end_time": "2026-06-01T19:00:00Z"}}})
+
+	var got models.Preferences
+	json.Unmarshal(vol.expect(200, "PUT", path(pub.event), good), &got)
+	if len(got.PostIDs) != 1 || got.PostIDs[0] != pub.post || len(got.Unavailabilities) != 1 ||
+		got.Unavailabilities[0].StartTime != "2026-06-01T20:00:00Z" {
+		t.Fatalf("préférences inattendues : %+v", got)
+	}
+	// un PUT remplace tout
+	json.Unmarshal(vol.expect(200, "PUT", path(pub.event), map[string]any{}), &got)
+	if len(got.PostIDs) != 0 || len(got.Unavailabilities) != 0 {
+		t.Fatalf("les préférences auraient dû être vidées : %+v", got)
+	}
+
+	vol.expect(403, "POST", fmt.Sprintf("/api/events/%d/generate", pub.event), nil)
+	viewer.expect(403, "POST", fmt.Sprintf("/api/events/%d/generate", pub.event), nil)
+}
+
+func TestGeneratePlanning(t *testing.T) {
+	e := newEnv(t)
+	admin, _ := e.user("admin@x.fr", "admin")
+	v1, id1 := e.user("v1@x.fr", "volunteer")
+	v2, _ := e.user("v2@x.fr", "volunteer")
+	v3, _ := e.user("v3@x.fr", "volunteer")
+	s := e.seed(admin, true) // A 18-20 (1), B 20-22 (2), Overlap 19-21 (2)
+	gen := fmt.Sprintf("/api/events/%d/generate", s.event)
+
+	// v1 est indisponible de 18h à 20h : ni A ni Overlap (19-21) ne lui conviennent.
+	v1.expect(200, "PUT", fmt.Sprintf("/api/events/%d/preferences", s.event), map[string]any{
+		"unavailabilities": []map[string]string{{"start_time": "2026-06-01T18:00:00Z", "end_time": "2026-06-01T20:00:00Z"}}})
+
+	var rep struct {
+		Assigned        int `json:"assigned"`
+		Volunteers      int `json:"volunteers"`
+		WithPreferences int `json:"with_preferences"`
+		UnfilledShifts  int `json:"unfilled_shifts"`
+		MissingSeats    int `json:"missing_seats"`
+	}
+	raw := admin.expect(200, "POST", gen, map[string]any{})
+	json.Unmarshal(raw, &rep)
+	if rep.Volunteers != 3 || rep.WithPreferences != 1 || rep.Assigned == 0 {
+		t.Fatalf("rapport inattendu : %s", raw)
+	}
+
+	check := func(c *client, who string) []models.MyAssignment {
+		var mine []models.MyAssignment
+		json.Unmarshal(c.expect(200, "GET", "/api/me/assignments", nil), &mine)
+		for i, a := range mine {
+			for _, b := range mine[i+1:] {
+				if a.StartTime < b.EndTime && a.EndTime > b.StartTime {
+					t.Errorf("%s : créneaux qui se chevauchent %+v / %+v", who, a, b)
+				}
+			}
+		}
+		return mine
+	}
+	for _, a := range check(v1, "v1") {
+		if a.ShiftID == s.shiftA || a.ShiftID == s.shiftOverlap {
+			t.Errorf("v1 affecté malgré son indisponibilité : %+v", a)
+		}
+	}
+	check(v2, "v2")
+	check(v3, "v3")
+
+	var d models.EventDetail
+	json.Unmarshal(admin.expect(200, "GET", fmt.Sprintf("/api/events/%d", s.event), nil), &d)
+	for _, sh := range d.Posts[0].Shifts {
+		if len(sh.Volunteers) > sh.MaxVolunteers {
+			t.Errorf("capacité dépassée sur %d", sh.ID)
+		}
+	}
+
+	// Relancer sans remplacer ne change plus rien.
+	var again struct{ Assigned int }
+	json.Unmarshal(admin.expect(200, "POST", gen, map[string]any{}), &again)
+	if again.Assigned != 0 {
+		t.Errorf("deuxième génération : %d ajouts inattendus", again.Assigned)
+	}
+
+	// replace=true repart de zéro, y compris une affectation manuelle.
+	json.Unmarshal(admin.expect(200, "GET", fmt.Sprintf("/api/events/%d", s.event), nil), &d)
+	for _, sh := range d.Posts[0].Shifts {
+		for _, v := range sh.Volunteers {
+			admin.expect(204, "DELETE", fmt.Sprintf("/api/shifts/%d/assignments/%d", sh.ID, v.UserID), nil)
+		}
+	}
+	admin.expect(201, "POST", fmt.Sprintf("/api/shifts/%d/assignments", s.shiftA), map[string]any{"user_id": id1})
+	admin.expect(200, "POST", gen, map[string]any{"replace": true})
+	for _, a := range check(v1, "v1 après replace") {
+		if a.ShiftID == s.shiftA {
+			t.Errorf("l'affectation manuelle sur A aurait dû être effacée par replace")
+		}
+	}
+}

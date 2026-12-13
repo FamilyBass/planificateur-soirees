@@ -85,6 +85,10 @@ func (a *API) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/me/calendar.ics", any_(a.myCalendar))
 	mux.HandleFunc("GET /api/me/shifts/{id}/calendar.ics", any_(a.myShiftCalendar))
 
+	mux.HandleFunc("GET /api/events/{id}/preferences", vol(a.getPreferences))
+	mux.HandleFunc("PUT /api/events/{id}/preferences", vol(a.setPreferences))
+	mux.HandleFunc("POST /api/events/{id}/generate", admin(a.generatePlanning))
+
 	mux.HandleFunc("POST /api/shifts/{id}/signup", vol(a.signup))
 	mux.HandleFunc("DELETE /api/shifts/{id}/signup", vol(a.unsignup))
 
