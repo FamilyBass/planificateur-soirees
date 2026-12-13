@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import {
-  api, fmtDateTime, fmtRange, fmtTime, isoToLocal, localToISO,
+  api, fmtDateTime, fmtRange, fmtTime, isoToLocal, localToISO, postBody,
   type EventDetail, type EventItem, type GenerateReport, type Preferences, type PostView, type Role, type ShiftView, type User,
 } from '../api'
 import { useAuth } from '../auth'
@@ -307,7 +307,7 @@ function EventEditor({ id, onBack }: { id: number; onBack: () => void }) {
             <h3>{p.name}</h3>
             <label className="check small" title="Seuls les bénévoles qui cochent ce poste y sont affectés automatiquement">
               <input type="checkbox" checked={p.restricted}
-                onChange={(e) => run(() => api.updatePost(p.id, { name: p.name, description: p.description, restricted: e.target.checked }))} />
+                onChange={(e) => run(() => api.updatePost(p.id, postBody(p, { restricted: e.target.checked })))} />
               Sur sélection uniquement
             </label>
             <button className="btn danger small" onClick={() => confirm(`Supprimer le poste « ${p.name} » ?`) && run(() => api.deletePost(p.id))}>Supprimer le poste</button>
@@ -428,9 +428,13 @@ function AutoPlan({ ev, run }: { ev: EventDetail; run: (fn: () => Promise<unknow
   const [replace, setReplace] = useState(false)
   const [busy, setBusy] = useState(false)
   const [report, setReport] = useState<GenerateReport | null>(null)
+  const configured = ev.posts.filter((p) => p.staff > 0).length
+  const [showSettings, setShowSettings] = useState(configured === 0)
 
   async function go() {
-    if (replace && !confirm('Effacer toutes les inscriptions actuelles de cette soirée avant de générer ?')) return
+    if (replace && !confirm(configured > 0
+      ? 'Effacer toutes les inscriptions actuelles de cette soirée et recréer les créneaux des postes réglés ci-dessus ?'
+      : 'Effacer toutes les inscriptions actuelles de cette soirée avant de générer ?')) return
     setBusy(true)
     setReport(null)
     await run(async () => { setReport(await api.generate(ev.id, replace)) })
@@ -449,21 +453,41 @@ function AutoPlan({ ev, run }: { ev: EventDetail; run: (fn: () => Promise<unknow
     <section className="card">
       <h3>Générer le planning automatiquement</h3>
       <p className="muted small">
-        Remplit les créneaux avec les bénévoles actifs en respectant leurs indisponibilités et leurs postes (les postes « sur sélection » ne vont qu’à ceux qui les ont cochés),
+        Crée d’abord les créneaux de chaque poste réglé ci-dessous (plage à couvrir, nombre de personnes, durée max avant de changer de personne),
+        puis les remplit avec les bénévoles actifs en respectant leurs indisponibilités et leurs postes (les postes « sur sélection » ne vont qu’à ceux qui les ont cochés),
         sans chevauchement, en répartissant les heures équitablement. Tu peux ensuite tout modifier à la main.
       </p>
+      <div className="row between wrap">
+        <strong className="small">Réglages des postes <span className="muted">({configured}/{ev.posts.length} réglé{configured > 1 ? 's' : ''})</span></strong>
+        <button className="btn small" onClick={() => setShowSettings(!showSettings)}>{showSettings ? 'Masquer' : 'Régler les postes'}</button>
+      </div>
+      {showSettings && (
+        <>
+          <p className="muted small">
+            Un poste à 0 personne n’est pas généré (seuls ses créneaux déjà créés à la main sont remplis).
+            Une même personne n’enchaîne pas deux créneaux d’un poste qui a une durée max.
+          </p>
+          {ev.posts.map((p) => <PostAutoRow key={p.id} ev={ev} post={p} run={run} />)}
+        </>
+      )}
       <label className="check">
         <input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} />
-        Repartir de zéro (efface les inscriptions actuelles)
+        Repartir de zéro (efface les inscriptions et recrée les créneaux des postes réglés)
       </label>
-      <p className="muted small">Sinon, les inscriptions existantes sont conservées et seules les places libres sont complétées.</p>
+      <p className="muted small">Sinon, les créneaux et inscriptions existants sont conservés : seuls les trous de la plage à couvrir et les places libres sont complétés.</p>
       <button className="btn primary" disabled={busy} onClick={go}>{busy ? 'Génération…' : '⚡ Générer le planning'}</button>
-      {report && (
+      {report && report.total_shifts === 0 && (
+        <p className="alert info">
+          Aucun créneau à planifier : règle au moins un poste ci-dessus (nombre de personnes ≥ 1), ou crée des créneaux à la main, puis relance.
+        </p>
+      )}
+      {report && report.total_shifts > 0 && (
         <div className="alert ok">
+          {report.created_shifts > 0 && <><strong>{report.created_shifts}</strong> créneau{report.created_shifts > 1 ? 'x' : ''} créé{report.created_shifts > 1 ? 's' : ''}, </>}
           <strong>{report.assigned}</strong> inscription{report.assigned > 1 ? 's' : ''} créée{report.assigned > 1 ? 's' : ''} pour {report.volunteers} bénévole{report.volunteers > 1 ? 's' : ''}
           {' '}({report.with_preferences} ayant saisi leurs préférences).
           {report.unfilled_shifts === 0
-            ? ' Tous les créneaux sont complets 🎉'
+            ? (report.assigned === 0 && report.created_shifts === 0 ? ' Rien à ajouter : tous les créneaux sont déjà complets.' : ' Tous les créneaux sont complets 🎉')
             : ` ${report.unfilled_shifts} créneau${report.unfilled_shifts > 1 ? 'x' : ''} incomplet${report.unfilled_shifts > 1 ? 's' : ''} (${report.missing_seats} place${report.missing_seats > 1 ? 's' : ''} manquante${report.missing_seats > 1 ? 's' : ''}) :`}
           {report.gaps.length > 0 && (
             <ul>
@@ -473,6 +497,73 @@ function AutoPlan({ ev, run }: { ev: EventDetail; run: (fn: () => Promise<unknow
         </div>
       )}
     </section>
+  )
+}
+
+const MAX_LENGTHS: [number, string][] = [
+  [0, 'Sans limite'], [30, '30 min'], [60, '1 h'], [90, '1 h 30'], [120, '2 h'], [180, '3 h'], [240, '4 h'],
+]
+
+/** Réglages de génération d'un poste : plage à couvrir, personnes en même temps, durée max d'un créneau. */
+function PostAutoRow({ ev, post, run }: {
+  ev: EventDetail
+  post: PostView
+  run: (fn: () => Promise<unknown>, ok?: string) => Promise<void>
+}) {
+  const initial = () => ({
+    staff: post.staff,
+    max: post.max_shift_minutes,
+    start: isoToLocal(post.cover_start || ev.date_start),
+    end: isoToLocal(post.cover_end || ev.date_end),
+  })
+  const [f, setF] = useState(initial)
+  const [saved, setSaved] = useState(initial)
+  const dirty = JSON.stringify(f) !== JSON.stringify(saved)
+  const set = (c: Partial<typeof f>) => setF({ ...f, ...c })
+
+  const save = () => run(async () => {
+    const s = localToISO(f.start)
+    const e = localToISO(f.end)
+    // plage identique à la soirée : on n'enregistre rien (elle suivra la soirée si elle change)
+    const whole = s === new Date(ev.date_start).toISOString() && e === new Date(ev.date_end).toISOString()
+    await api.updatePost(post.id, postBody(post, {
+      staff: f.staff, max_shift_minutes: f.max, cover_start: whole ? '' : s, cover_end: whole ? '' : e,
+    }))
+    setSaved(f)
+  }, `Réglages de « ${post.name} » enregistrés.`)
+
+  // La durée max n'est pas dans la liste (valeur saisie ailleurs) : on l'affiche quand même.
+  const lengths = MAX_LENGTHS.some(([m]) => m === f.max) ? MAX_LENGTHS : [...MAX_LENGTHS, [f.max, `${f.max} min`] as [number, string]]
+
+  return (
+    <div className="card">
+      <div className="row between wrap">
+        <strong>{post.name}</strong>
+        {post.staff > 0 && !dirty && <span className="badge green">généré</span>}
+      </div>
+      <div className="row wrap">
+        <label className="inline short">Personnes en même temps
+          <input type="number" min={0} max={50} value={f.staff} onChange={(e) => set({ staff: Math.max(0, Number(e.target.value) || 0) })} />
+        </label>
+        <label className="inline short">Durée max d’un créneau
+          <select value={f.max} onChange={(e) => set({ max: Number(e.target.value) })}>
+            {lengths.map(([m, l]) => <option key={m} value={m}>{l}</option>)}
+          </select>
+        </label>
+      </div>
+      <div className="row wrap">
+        <label className="inline">Plage à couvrir : de
+          <input type="datetime-local" value={f.start} onChange={(e) => set({ start: e.target.value })} />
+        </label>
+        <label className="inline">à
+          <input type="datetime-local" value={f.end} onChange={(e) => set({ end: e.target.value })} />
+        </label>
+      </div>
+      <div className="row wrap">
+        <button className="btn small primary" disabled={!dirty || !f.start || !f.end || f.end <= f.start} onClick={save}>Enregistrer</button>
+        {f.end <= f.start && <span className="muted small">La fin doit être après le début.</span>}
+      </div>
+    </div>
   )
 }
 

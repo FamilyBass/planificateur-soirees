@@ -40,6 +40,11 @@ export interface PostView {
   name: string
   description: string
   restricted: boolean
+  /** Réglages de génération automatique. */
+  staff: number
+  max_shift_minutes: number
+  cover_start: string
+  cover_end: string
   shifts: ShiftView[]
 }
 
@@ -69,6 +74,8 @@ export interface Preferences {
 }
 
 export interface GenerateReport {
+  created_shifts: number
+  total_shifts: number
   assigned: number
   volunteers: number
   with_preferences: number
@@ -76,6 +83,23 @@ export interface GenerateReport {
   missing_seats: number
   gaps: { shift_id: number; missing: number }[]
 }
+
+export interface PostBody {
+  name: string
+  description: string
+  restricted: boolean
+  staff: number
+  max_shift_minutes: number
+  cover_start: string
+  cover_end: string
+}
+
+/** Corps complet d'une mise à jour de poste, avec d'éventuelles modifications. */
+export const postBody = (p: PostView, changes: Partial<PostBody> = {}): PostBody => ({
+  name: p.name, description: p.description, restricted: p.restricted,
+  staff: p.staff, max_shift_minutes: p.max_shift_minutes, cover_start: p.cover_start, cover_end: p.cover_end,
+  ...changes,
+})
 
 export class ApiError extends Error {
   status: number
@@ -125,8 +149,8 @@ export const api = {
   deleteEvent: (id: number) => request<void>('DELETE', `/events/${id}`),
   createPost: (eventId: number, p: { name: string; description: string; restricted?: boolean }) =>
     request<unknown>('POST', `/events/${eventId}/posts`, p),
-  updatePost: (id: number, p: { name: string; description: string; restricted: boolean }) =>
-    request<unknown>('PUT', `/posts/${id}`, p),
+  /** Remplace tous les champs du poste : toujours renvoyer l'objet complet (voir postBody). */
+  updatePost: (id: number, p: PostBody) => request<unknown>('PUT', `/posts/${id}`, p),
   deletePost: (id: number) => request<void>('DELETE', `/posts/${id}`),
   createShift: (postId: number, s: { start_time: string; end_time: string; max_volunteers: number }) =>
     request<unknown>('POST', `/posts/${postId}/shifts`, s),
