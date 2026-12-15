@@ -25,6 +25,9 @@ Un fichier `.env` (voir `.env.exemple`) est lu au démarrage depuis le dossier c
 `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build ./cmd/family-planning` (ou `GOARCH=arm GOARM=7`). La CI publie les binaires + `.sha256`.
 
 ## Déploiement
-Sur le Pi : `apt install sqlite3`, installer `deploy/family-planning.service`, créer `/etc/family-planning/env`, puis `GITHUB_REPO=org/repo sudo -E deploy/update.sh [tag]`. `deploy/backup.sh` conserve strictement les 2 dernières sauvegardes.
+Sur le Pi, une seule commande installe ou met à jour (création de l'utilisateur, des dossiers, du service et du fichier d'environnement incluse à la première installation) :
+`sudo /opt/family-planning/deploy/update.sh v0.1.1` (sans tag : dernière release).
+Première installation, sur un Pi vierge : `curl -fsSL https://raw.githubusercontent.com/FamilyBass/planificateur-soirees/main/deploy/update.sh -o /tmp/update.sh && sudo bash /tmp/update.sh v0.1.1`.
+`deploy/backup.sh` conserve strictement les 2 dernières sauvegardes ; la sauvegarde est ignorée tant que la base n'existe pas.
 
 Guide complet (OS, installation, mise à jour, sauvegarde/restauration, pare-feu, exposition Internet) : [docs/DEPLOIEMENT.md](docs/DEPLOIEMENT.md).
