@@ -40,6 +40,11 @@ Application web légère permettant à une association soundsystem d'organiser e
   - `posts` (id, event_id, name — ex. Bar, Caisse, Accueil, Montage, Démontage, Régie/Son, Sécurité —, description)
   - `shifts` (id, post_id, start_time, end_time, max_volunteers)
   - `assignments` (id, shift_id, user_id, created_at — `ON DELETE CASCADE` sur `user_id` et `shift_id`, contrainte d'unicité `(shift_id, user_id)` et vérification de non-chevauchement horaire pour un même utilisateur)
+- **Application sœur : téléchargeur de playlists (dépôt séparé `playlist-downloader`)** : il délègue son authentification à Family Planning, qui reste la seule source des comptes.
+  - Cookie de session partageable : `FAMILY_PLANNING_COOKIE_DOMAIN` (ex. `.familybass.com`) ; vide = cookie limité à l'hôte. La déconnexion efface les deux variantes.
+  - **Contrat** : `GET /api/auth/me` renvoie au moins `{id, pseudo, role, status}` (`401` si non connecté). Ces champs ne sont **jamais renommés ni supprimés** ; seuls des ajouts sont permis (test `TestMeContractForDownloader`). Toute rupture passe par un nouvel endpoint maintenu en parallèle.
+  - Accès au téléchargeur : rôles `volunteer` et `admin` (choix fait côté téléchargeur). Pas de rôle dédié pour l'instant ; si on en ajoute un, la contrainte `CHECK` sur `role` impose de reconstruire `users` **avec les clés étrangères désactivées hors transaction** (sinon `ON DELETE CASCADE` vide `assignments`, `sessions` et préférences).
+  - Retour après connexion : `?next=<url>` sur la page de connexion, accepté uniquement pour le domaine du site et ses sous-domaines (`frontend/src/next.ts`, pas de redirection ouverte).
 
 ## 4. Structure de dossiers attendue
 ```text

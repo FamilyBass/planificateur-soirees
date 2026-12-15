@@ -89,6 +89,7 @@ sudo chown root:family-planning /etc/family-planning/env && sudo chmod 640 /etc/
 ```
 - Le compte admin n'est créé qu'**au premier démarrage, s'il n'existe aucun admin** en base. Une fois connecté, change ce mot de passe depuis l'application puis tu peux retirer `FAMILY_PLANNING_ADMIN_PASSWORD` du fichier.
 - Les valeurs de ce fichier remplacent celles du service (`FAMILY_PLANNING_ADDR=:8080`), c'est voulu.
+- **Téléchargeur de playlists (dépôt `playlist-downloader`)** : il réutilise la connexion de Family Planning. Ajoute `FAMILY_PLANNING_COOKIE_DOMAIN=.familybass.com` (le domaine commun aux deux applications) pour que le cookie de session soit aussi envoyé à `dl.familybass.com`, puis redémarre le service. Les utilisateurs devront se reconnecter une fois. Sans cette variable, le cookie reste limité à l'hôte du planning et le téléchargeur ne voit personne de connecté.
 
 À ce stade l'application répond sur le Pi, uniquement en local. Passe au §6 et §7 avant toute ouverture vers l'extérieur.
 

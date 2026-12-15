@@ -32,6 +32,10 @@ type Manager struct {
 	Store  *models.Store
 	Secret string
 	Secure bool
+	// Domain : domaine du cookie de session (ex. ".familybass.com") pour le
+	// partager avec les applications sœurs (téléchargeur). Vide = cookie limité
+	// à l'hôte courant (développement local).
+	Domain string
 }
 
 func HashPassword(pw string) (string, error) {
@@ -72,33 +76,40 @@ func (m *Manager) StartSession(w http.ResponseWriter, userID int64) error {
 		return err
 	}
 	http.SetCookie(w, &http.Cookie{
-		Name: CookieName, Value: tok, Path: "/", Expires: exp,
+		Name: CookieName, Value: tok, Path: "/", Expires: exp, Domain: m.Domain,
 		HttpOnly: true, Secure: m.Secure, SameSite: http.SameSiteLaxMode,
 	})
 	return nil
 }
 
 func (m *Manager) EndSession(w http.ResponseWriter, r *http.Request) {
-	if c, err := r.Cookie(CookieName); err == nil {
+	for _, c := range r.CookiesNamed(CookieName) {
 		_ = m.Store.DeleteSession(m.hashToken(c.Value))
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name: CookieName, Value: "", Path: "/", MaxAge: -1,
-		HttpOnly: true, Secure: m.Secure, SameSite: http.SameSiteLaxMode,
-	})
+	expire := func(domain string) {
+		http.SetCookie(w, &http.Cookie{
+			Name: CookieName, Value: "", Path: "/", MaxAge: -1, Domain: domain,
+			HttpOnly: true, Secure: m.Secure, SameSite: http.SameSiteLaxMode,
+		})
+	}
+	expire("")
+	if m.Domain != "" {
+		// Efface aussi la variante partagée (et inversement l'ancien cookie
+		// limité à l'hôte, posé avant l'activation du domaine).
+		expire(m.Domain)
+	}
 }
 
-// CurrentUser renvoie l'utilisateur de la session, ou nil.
+// CurrentUser renvoie l'utilisateur de la session, ou nil. Plusieurs cookies
+// du même nom peuvent coexister (ancien cookie limité à l'hôte + cookie partagé
+// sur le domaine) : le premier valide l'emporte.
 func (m *Manager) CurrentUser(r *http.Request) *models.User {
-	c, err := r.Cookie(CookieName)
-	if err != nil {
-		return nil
+	for _, c := range r.CookiesNamed(CookieName) {
+		if u, err := m.Store.UserBySession(m.hashToken(c.Value)); err == nil {
+			return u
+		}
 	}
-	u, err := m.Store.UserBySession(m.hashToken(c.Value))
-	if err != nil {
-		return nil
-	}
-	return u
+	return nil
 }
 
 func UserFrom(ctx context.Context) *models.User {

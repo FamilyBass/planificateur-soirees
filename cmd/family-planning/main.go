@@ -44,7 +44,7 @@ func main() {
 	}
 	_ = store.PurgeExpiredSessions()
 
-	mgr := &auth.Manager{Store: store, Secret: cfg.SessionSecret, Secure: cfg.SecureCookies}
+	mgr := &auth.Manager{Store: store, Secret: cfg.SessionSecret, Secure: cfg.SecureCookies, Domain: cfg.CookieDomain}
 	srv := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           handlers.NewServer(store, mgr, frontend.Dist()),

@@ -12,6 +12,7 @@ type Config struct {
 	DBPath        string
 	SessionSecret string
 	SecureCookies bool
+	CookieDomain  string
 	AdminEmail    string
 	AdminPassword string
 	AdminPseudo   string
@@ -39,6 +40,8 @@ func Load() Config {
 		DBPath:        getenv("FAMILY_PLANNING_DB", "family-planning.db"),
 		SessionSecret: secret,
 		SecureCookies: os.Getenv("FAMILY_PLANNING_SECURE_COOKIES") == "true",
+		// Ex. ".familybass.com" pour partager la session avec le téléchargeur.
+		CookieDomain: os.Getenv("FAMILY_PLANNING_COOKIE_DOMAIN"),
 		AdminEmail:    os.Getenv("FAMILY_PLANNING_ADMIN_EMAIL"),
 		AdminPassword: os.Getenv("FAMILY_PLANNING_ADMIN_PASSWORD"),
 		AdminPseudo:   getenv("FAMILY_PLANNING_ADMIN_PSEUDO", "admin"),
