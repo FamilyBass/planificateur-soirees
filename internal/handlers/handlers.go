@@ -21,9 +21,12 @@ import (
 type API struct {
 	Store *models.Store
 	Auth  *auth.Manager
+	guard *loginGuard
 }
 
-func New(store *models.Store, a *auth.Manager) *API { return &API{Store: store, Auth: a} }
+func New(store *models.Store, a *auth.Manager) *API {
+	return &API{Store: store, Auth: a, guard: newLoginGuard()}
+}
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -154,11 +157,26 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
+	ip, email := clientIP(r), normEmail(in.Email)
+	if ok, retry := a.guard.before(ip, email); !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(int(retry.Seconds())+1))
+		writeErr(w, http.StatusTooManyRequests,
+			fmt.Sprintf("trop de tentatives, réessayez dans %d min", int(retry.Minutes())+1))
+		return
+	}
 	u, err := a.Store.UserByEmail(strings.TrimSpace(in.Email))
-	if err != nil || !auth.CheckPassword(u.PasswordHash, in.Password) {
+	if err != nil {
+		auth.BurnPassword(in.Password) // même durée qu'un mot de passe faux : pas de détection d'emails
+		a.guard.failure(ip, email)
 		writeErr(w, http.StatusUnauthorized, "identifiants incorrects")
 		return
 	}
+	if !auth.CheckPassword(u.PasswordHash, in.Password) {
+		a.guard.failure(ip, email)
+		writeErr(w, http.StatusUnauthorized, "identifiants incorrects")
+		return
+	}
+	a.guard.success(ip, email)
 	if u.Status != "active" {
 		writeErr(w, http.StatusForbidden, "compte en attente de validation par un organisateur")
 		return

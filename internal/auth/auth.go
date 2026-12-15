@@ -12,6 +12,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -40,6 +41,18 @@ func HashPassword(pw string) (string, error) {
 
 func CheckPassword(hash, pw string) bool {
 	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(pw)) == nil
+}
+
+var (
+	dummyOnce sync.Once
+	dummyHash []byte
+)
+
+// BurnPassword effectue un calcul bcrypt factice, pour qu'un email inconnu
+// coûte le même temps qu'un mot de passe erroné (pas de détection par chronométrage).
+func BurnPassword(pw string) {
+	dummyOnce.Do(func() { dummyHash, _ = bcrypt.GenerateFromPassword([]byte("inutilisé"), bcrypt.DefaultCost) })
+	_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(pw))
 }
 
 func (m *Manager) hashToken(tok string) string {
