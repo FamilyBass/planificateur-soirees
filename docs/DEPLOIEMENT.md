@@ -61,14 +61,18 @@ sudo install -d -m 755 /opt/family-planning
 sudo install -d -m 750 -g family-planning /etc/family-planning
 ```
 
-### 2.2 Récupérer les scripts de déploiement
+### 2.2 Installation en une commande
+`update.sh` fait tout : il crée l'utilisateur et les dossiers (§2.1), installe le service systemd, demande l'email et le mot de passe de l'admin pour créer `/etc/family-planning/env`, puis télécharge, vérifie (SHA-256) et démarre le binaire. La sauvegarde est ignorée tant que la base n'existe pas.
 ```bash
-git clone https://github.com/<org>/<repo>.git ~/planificateur-soirees   # ou copie seulement le dossier deploy/
-sudo install -m 755 ~/planificateur-soirees/deploy/backup.sh ~/planificateur-soirees/deploy/update.sh /opt/family-planning/
-sudo cp ~/planificateur-soirees/deploy/family-planning.service /etc/systemd/system/
+curl -fsSL https://raw.githubusercontent.com/<org>/<repo>/main/deploy/update.sh -o /tmp/update.sh
+sudo GITHUB_REPO=<org>/<repo> bash /tmp/update.sh v0.1.1     # remplace par le tag voulu
+systemctl status family-planning
+curl -I http://127.0.0.1:8080/                                # doit répondre 200
 ```
+Le dépôt doit être **public** pour que le téléchargement fonctionne sans jeton. Pour un dépôt privé, télécharge l'artefact depuis ton PC et copie-le avec `scp`.
 
-### 2.3 Configuration (secrets)
+### 2.3 Configuration (secrets) : référence
+`/etc/family-planning/env` est créé par `update.sh` à la première installation et jamais écrasé ensuite. Pour le créer ou le modifier à la main :
 ```bash
 SECRET=$(openssl rand -hex 32)
 sudo tee /etc/family-planning/env >/dev/null <<EOT
@@ -86,20 +90,6 @@ sudo chown root:family-planning /etc/family-planning/env && sudo chmod 640 /etc/
 - Le compte admin n'est créé qu'**au premier démarrage, s'il n'existe aucun admin** en base. Une fois connecté, change ce mot de passe depuis l'application puis tu peux retirer `FAMILY_PLANNING_ADMIN_PASSWORD` du fichier.
 - Les valeurs de ce fichier remplacent celles du service (`FAMILY_PLANNING_ADDR=:8080`), c'est voulu.
 
-### 2.4 Premier lancement
-```bash
-export GITHUB_REPO=<org>/<repo>
-sudo -E /opt/family-planning/update.sh v1.0.0      # télécharge, vérifie le SHA-256, installe
-sudo systemctl daemon-reload
-sudo systemctl enable --now family-planning
-systemctl status family-planning
-curl -I http://127.0.0.1:8080/                      # doit répondre 200
-```
-> `update.sh` échoue à la sauvegarde tant que la base n'existe pas (premier lancement). Dans ce cas, installe le binaire à la main :
-> `curl -fLO https://github.com/<org>/<repo>/releases/download/v1.0.0/family-planning-linux-arm64{,.sha256}`, vérifie avec `sha256sum -c family-planning-linux-arm64.sha256`, puis `sudo install -m 755 family-planning-linux-arm64 /opt/family-planning/family-planning`.
-
-> Le dépôt doit être **public** pour que `update.sh` puisse télécharger sans jeton. Pour un dépôt privé, télécharge l'artefact depuis ton PC et copie-le avec `scp`.
-
 À ce stade l'application répond sur le Pi, uniquement en local. Passe au §6 et §7 avant toute ouverture vers l'extérieur.
 
 ---
@@ -107,9 +97,8 @@ curl -I http://127.0.0.1:8080/                      # doit répondre 200
 ## 3. Mise à jour
 
 ```bash
-export GITHUB_REPO=<org>/<repo>
-sudo -E /opt/family-planning/update.sh            # dernière Release
-sudo -E /opt/family-planning/update.sh v1.2.0     # version précise (aussi pour revenir en arrière)
+sudo /opt/family-planning/deploy/update.sh            # dernière Release
+sudo /opt/family-planning/deploy/update.sh v1.2.0     # version précise (aussi pour revenir en arrière)
 ```
 Le script :
 1. télécharge le binaire adapté (`arm64` ou `arm`) et son `.sha256` ;
