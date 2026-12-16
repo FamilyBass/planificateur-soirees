@@ -199,6 +199,9 @@ func (a *API) me(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "non connecté")
 		return
 	}
+	// Chargé à chaque ouverture du planning : met à niveau les anciens cookies
+	// limités à l'hôte pour que le téléchargeur reconnaisse la session.
+	a.Auth.ShareSession(w, r)
 	writeJSON(w, http.StatusOK, u)
 }
 

@@ -100,6 +100,26 @@ func (m *Manager) EndSession(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// ShareSession repose le cookie de la session courante sur le domaine partagé.
+// Les sessions ouvertes avant l'activation de FAMILY_PLANNING_COOKIE_DOMAIN ont
+// un cookie limité à l'hôte, que le téléchargeur ne reçoit pas : sans cette
+// mise à niveau, un bénévole déjà connecté ferait des allers-retours entre les
+// deux sites jusqu'à sa prochaine reconnexion.
+func (m *Manager) ShareSession(w http.ResponseWriter, r *http.Request) {
+	if m.Domain == "" {
+		return
+	}
+	for _, c := range r.CookiesNamed(CookieName) {
+		if _, err := m.Store.UserBySession(m.hashToken(c.Value)); err == nil {
+			http.SetCookie(w, &http.Cookie{
+				Name: CookieName, Value: c.Value, Path: "/", Expires: time.Now().Add(SessionTTL), Domain: m.Domain,
+				HttpOnly: true, Secure: m.Secure, SameSite: http.SameSiteLaxMode,
+			})
+			return
+		}
+	}
+}
+
 // CurrentUser renvoie l'utilisateur de la session, ou nil. Plusieurs cookies
 // du même nom peuvent coexister (ancien cookie limité à l'hôte + cookie partagé
 // sur le domaine) : le premier valide l'emporte.

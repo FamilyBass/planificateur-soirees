@@ -95,6 +95,52 @@ func TestLogoutClearsHostAndDomainCookies(t *testing.T) {
 	}
 }
 
+// Session ouverte avant l'activation du domaine (cookie limité à l'hôte) :
+// /api/auth/me repose le même jeton sur le domaine partagé, sans nouvelle
+// connexion, pour que le téléchargeur reconnaisse l'utilisateur.
+func TestMeUpgradesHostOnlyCookie(t *testing.T) {
+	srvOld, store := newDomainServer(t, "")
+	var tok string
+	for _, c := range login(t, srvOld, store, "e@x.fr", "volunteer").Cookies() {
+		if c.Name == auth.CookieName {
+			tok = c.Value
+		}
+	}
+	// Même base, domaine désormais configuré (redémarrage avec la variable).
+	mgr := &auth.Manager{Store: store, Secret: "test", Domain: ".familybass.com"}
+	srv := httptest.NewServer(handlers.NewServer(store, mgr, nil))
+	defer srv.Close()
+
+	me := func(cookie string) *http.Response {
+		req, _ := http.NewRequest("GET", srv.URL+"/api/auth/me", nil)
+		req.Header.Set("Cookie", cookie)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp
+	}
+	resp := me(auth.CookieName + "=" + tok)
+	sc := sessionSetCookie(resp)
+	if resp.StatusCode != 200 || !strings.HasPrefix(sc, auth.CookieName+"="+tok+";") || !strings.Contains(sc, "Domain=familybass.com") || !strings.Contains(sc, "HttpOnly") {
+		t.Fatalf("cookie partagé attendu avec le même jeton : %d %s", resp.StatusCode, sc)
+	}
+	if sc := sessionSetCookie(me(auth.CookieName + "=inconnu")); sc != "" {
+		t.Fatalf("aucun cookie pour une session invalide : %s", sc)
+	}
+	// Sans domaine configuré : rien à mettre à niveau.
+	if sc := sessionSetCookie(func() *http.Response {
+		req, _ := http.NewRequest("GET", srvOld.URL+"/api/auth/me", nil)
+		req.Header.Set("Cookie", auth.CookieName+"="+tok)
+		r, _ := http.DefaultClient.Do(req)
+		r.Body.Close()
+		return r
+	}()); sc != "" {
+		t.Fatalf("aucun cookie sans domaine : %s", sc)
+	}
+}
+
 // Un ancien cookie (invalide) limité à l'hôte peut précéder le cookie partagé :
 // la session valide doit quand même être reconnue.
 func TestCurrentUserWithSeveralCookies(t *testing.T) {
